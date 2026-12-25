@@ -52,8 +52,9 @@ def due_proximity_bucket(task, now=None) -> str | None:
     if task.status == TaskStatus.OVERDUE:
         return "overdue"
     if task.status == TaskStatus.IN_PROGRESS and task.due_date:
-        now = now or timezone.now()
-        if task.due_date.date() == timezone.localtime(now).date():
+        # localdate() on both sides: the stored due_date is UTC, a day behind in India
+        # for a task due at midnight (one picked without a time).
+        if timezone.localdate(task.due_date) == timezone.localdate(now):
             return "due_today"
     return None
 

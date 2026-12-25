@@ -87,7 +87,7 @@ def call_openai_extract(text: str, tenant_id=None, user_id=None) -> dict:
     budget check itself happens one level up in extract_fields(), not here, so a
     budget rejection isn't swallowed by this function's caller's AI-unavailable
     fallback."""
-    system_prompt = SYSTEM_PROMPT_TEMPLATE.format(today=timezone.now().date().isoformat())
+    system_prompt = SYSTEM_PROMPT_TEMPLATE.format(today=timezone.localdate().isoformat())
     dedup_key = ai_provider.make_dedup_cache_key("task_extract", tenant_id, user_id, text)
     return ai_provider.chat_completion(
         feature="task_extract",

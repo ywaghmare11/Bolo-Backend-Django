@@ -2,6 +2,8 @@ import re
 
 from rest_framework import serializers
 
+from apps.common.datetimes import api_datetime
+
 HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 
@@ -43,9 +45,9 @@ def serialize_sticky_note(note) -> dict:
         "id": str(note.id),
         "text": note.text,
         "colorCode": note.color_code,
-        "dueAt": note.due_at.isoformat() if note.due_at else None,
+        "dueAt": api_datetime(note.due_at),
         "isPinned": note.is_pinned,
         "promotedToTaskId": str(note.promoted_to_task_id) if note.promoted_to_task_id else None,
-        "createdAt": note.created_at.isoformat(),
-        "updatedAt": note.updated_at.isoformat(),
+        "createdAt": api_datetime(note.created_at),
+        "updatedAt": api_datetime(note.updated_at),
     }

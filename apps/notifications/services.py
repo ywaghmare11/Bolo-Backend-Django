@@ -1,5 +1,6 @@
 from datetime import datetime, timezone as dt_timezone
 
+from apps.common.datetimes import api_datetime
 from apps.common.email import EmailService
 from apps.common.enums import NotificationType, Priority
 from apps.common.exceptions import NotFoundError
@@ -75,7 +76,7 @@ class NotificationService:
         return {
             "id": str(notification.id),
             "isRead": notification.is_read,
-            "readAt": notification.read_at.isoformat() if notification.read_at else None,
+            "readAt": api_datetime(notification.read_at),
         }
 
     @staticmethod

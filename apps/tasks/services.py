@@ -123,7 +123,7 @@ class TaskService:
             elif (
                 new_due_date is not None
                 and task.status == TaskStatus.OVERDUE
-                and new_due_date.date() >= timezone.localdate()
+                and timezone.localdate(new_due_date) >= timezone.localdate()
             ):
                 # CLAUDE.md Business Rules: "An OVERDUE task auto-transitions back to
                 # OPEN/IN_PROGRESS if its due date is edited to today-or-later."

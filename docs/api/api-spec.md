@@ -11,7 +11,7 @@
 - REST over HTTPS
 - **Auth:** httpOnly JWT cookie set on login — browser sends it automatically. No `Authorization` header.
 - **Tenant scoping:** `tenantId` read exclusively from the JWT — never accepted in the request body.
-- **Timestamps:** ISO 8601 IST, `+05:30` offset (`2026-06-20T15:30:00+05:30`) — **corrected 2026-07-12**, this previously said UTC (`Z`), but every repository (`TaskRepository` since inception, `StickyNoteRepository` as of 2026-07-12) actually stores wall-clock IST via `nowIST()`/serializes via `istLabel()`/`toIST()` (`src/utils/date.ts`), matching `TZ=Asia/Kolkata` and the India-first product. Doc was wrong, not the code.
+- **Timestamps:** ISO 8601 IST, `+05:30` offset (`2026-06-20T15:30:00+05:30`) — **corrected 2026-07-12**, this previously said UTC (`Z`), but every repository (`TaskRepository` since inception, `StickyNoteRepository` as of 2026-07-12) actually stores wall-clock IST via `nowIST()`/serializes via `istLabel()`/`toIST()` (`src/utils/date.ts`), matching `TZ=Asia/Kolkata` and the India-first product. Doc was wrong, not the code. **bolo-backend-django (2026-12-25):** every response uses `+05:30` through `api_datetime()`, while the database stores real UTC. Examples below that end in `Z` show accepted input; responses carry the same moment with `+05:30`.
 - **IDs:** UUIDs
 - **Pagination:** `?page=1&limit=20` — default limit 20, max 100
 - **RBAC middleware** on every route — no exceptions.
@@ -2639,7 +2639,7 @@ Response 200:
 
 - `text` — required, 3–2000 chars.
 - `assigneeHint` is the **name as extracted from the text**, not a resolved `userId` — this endpoint never queries the tenant roster or Global Search's person-resolution layer (`apps/search/ai_classify.py:resolve_person`); the frontend runs its own assignee picker/autocomplete against the hint, same as a user would type a name into that picker manually. Deliberately simpler than Search's roster-grounded resolution, since a wrong hint here just means the user picks a different name from a dropdown — it never silently assigns a task to the wrong person the way a mis-resolved search filter silently would.
-- `dueDate` is an absolute `YYYY-MM-DD`, resolved from any relative phrase ("tomorrow", "by Friday") against the server's current date at request time.
+- `dueDate` is an absolute `YYYY-MM-DD`, resolved from any relative phrase ("tomorrow", "by Friday") against the current date in India at request time.
 - `priority` is normalized to a real `Priority` enum value (`P1`–`P4`) server-side; an AI-returned value that doesn't map to a known alias is dropped (`null`), never passed through unvalidated.
 - Every field is `null` when: no `OPENAI_API_KEY` is configured (this project's dev sandbox default), the AI call times out or errors, or the AI's own response is malformed/unparseable JSON. All three are the same documented fallback — the response is still `200`, never a `5xx`, and the frontend just renders an empty form.
 - Not cached (unlike `/search/*`'s per-`(query, source, userId, tenantId)` cache) — deliberately deferred as optional, see `CLAUDE.md`'s Phase 9 changelog entry; each call re-hits OpenAI when a key is configured.

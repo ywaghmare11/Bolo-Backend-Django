@@ -27,6 +27,7 @@ import time
 import structlog
 from django.conf import settings
 from django.core.cache import cache
+from django.utils import timezone
 
 from apps.common.exceptions import AppError
 
@@ -44,7 +45,7 @@ REASONING_EFFORT = "none"
 
 
 def _budget_key(scope: str, *parts) -> str:
-    today = time.strftime("%Y-%m-%d")
+    today = timezone.localdate().isoformat()
     return f"ai_budget:{scope}:{':'.join(str(p) for p in parts)}:{today}"
 
 

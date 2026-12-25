@@ -1,5 +1,6 @@
 from rest_framework import serializers
 
+from apps.common.datetimes import api_datetime
 from apps.common.enums import Language, OrgRoleLevel, TenantStatus, Vertical
 
 
@@ -40,7 +41,7 @@ def serialize_tenant_created(tenant, admin_user, role_label) -> dict:
         "tenantName": tenant.name,
         "urlSlug": tenant.url_slug,
         "vertical": tenant.vertical,
-        "createdAt": tenant.created_at.isoformat(),
+        "createdAt": api_datetime(tenant.created_at),
         "admin": {
             "userId": str(admin_user.id),
             "name": admin_user.name,
@@ -57,7 +58,7 @@ def serialize_tenant_list_item(tenant) -> dict:
         "name": tenant.name,
         "vertical": tenant.vertical,
         "status": tenant.status,
-        "createdAt": tenant.created_at.isoformat(),
+        "createdAt": api_datetime(tenant.created_at),
         "memberCount": tenant.member_count_annotated,
         "departmentCount": tenant.dept_count_annotated,
     }
@@ -70,9 +71,9 @@ def serialize_tenant_detail(tenant) -> dict:
         "vertical": tenant.vertical,
         "urlSlug": tenant.url_slug,
         "status": tenant.status,
-        "suspendedAt": tenant.suspended_at.isoformat() if tenant.suspended_at else None,
+        "suspendedAt": api_datetime(tenant.suspended_at),
         "suspensionReason": tenant.suspension_reason,
-        "createdAt": tenant.created_at.isoformat(),
+        "createdAt": api_datetime(tenant.created_at),
     }
 
 
@@ -91,7 +92,7 @@ def serialize_member(membership) -> dict:
         "roleLabel": membership.role_label,
         "departmentName": membership.department.name if membership.department_id else None,
         "canBroadcast": membership.can_broadcast,
-        "joinedAt": membership.joined_at.isoformat(),
+        "joinedAt": api_datetime(membership.joined_at),
     }
 
 

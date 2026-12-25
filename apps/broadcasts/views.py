@@ -14,6 +14,7 @@ from apps.broadcasts.serializers import (
     serialize_broadcast_list_item,
 )
 from apps.broadcasts.services import BroadcastImageService, BroadcastService
+from apps.common.datetimes import api_datetime
 from apps.common.exceptions import ValidationError
 from apps.common.pagination import BoloPageNumberPagination
 from apps.common.responses import success_response
@@ -62,7 +63,7 @@ class BroadcastListCreateView(APIView):
             "id": str(broadcast.id),
             "status": broadcast.status,
             "senderId": str(broadcast.sender_id),
-            "createdAt": broadcast.created_at.isoformat(),
+            "createdAt": api_datetime(broadcast.created_at),
         }
         return success_response(data, "Draft saved", status=201)
 
@@ -89,7 +90,7 @@ class BroadcastPublishView(APIView):
         data = {
             "id": str(broadcast.id),
             "status": broadcast.status,
-            "expiresAt": broadcast.expires_at.isoformat(),
+            "expiresAt": api_datetime(broadcast.expires_at),
             "imageUrl": broadcast_image_path(broadcast),
         }
         return success_response(data, "Broadcast published")

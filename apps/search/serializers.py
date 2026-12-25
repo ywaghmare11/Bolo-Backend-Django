@@ -1,6 +1,7 @@
 from rest_framework import serializers
 
 from apps.comments.serializers import serialize_comment
+from apps.common.datetimes import api_datetime
 
 
 class SearchQuerySerializer(serializers.Serializer):
@@ -20,7 +21,7 @@ def serialize_task_search_result(task, caller_id) -> dict:
         "title": task.title,
         "status": task.status,
         "priority": task.priority,
-        "dueDate": task.due_date.isoformat() if task.due_date else None,
+        "dueDate": api_datetime(task.due_date),
         "parentTaskId": str(task.parent_task_id) if task.parent_task_id else None,
         "assigneeId": str(task.assignee_id),
         "assigneeName": task.assignee.name,
@@ -38,8 +39,8 @@ def serialize_sticky_search_result(note) -> dict:
     return {
         "id": str(note.id),
         "text": note.text,
-        "dueAt": note.due_at.isoformat() if note.due_at else None,
+        "dueAt": api_datetime(note.due_at),
         "isPinned": note.is_pinned,
-        "createdAt": note.created_at.isoformat(),
+        "createdAt": api_datetime(note.created_at),
         "colorCode": note.color_code,
     }

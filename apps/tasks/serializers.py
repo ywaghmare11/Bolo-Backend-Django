@@ -1,6 +1,7 @@
 from rest_framework import serializers
 
 from apps.comments.serializers import serialize_comment
+from apps.common.datetimes import api_datetime
 from apps.common.enums import Priority
 from apps.tasks.ai_extract import TEXT_MAX_LENGTH, TEXT_MIN_LENGTH
 
@@ -74,10 +75,10 @@ def serialize_task_created(task) -> dict:
         "assignerId": str(task.assigner_id),
         "assigneeId": str(task.assignee_id),
         "priority": task.priority,
-        "dueDate": task.due_date.isoformat() if task.due_date else None,
+        "dueDate": api_datetime(task.due_date),
         "parentTaskId": str(task.parent_task_id) if task.parent_task_id else None,
         "evidenceRequired": task.evidence_required,
-        "createdAt": task.created_at.isoformat(),
+        "createdAt": api_datetime(task.created_at),
     }
 
 
@@ -91,7 +92,7 @@ def serialize_evidence(evidence) -> dict:
         "caption": evidence.caption,
         "uploaderId": str(evidence.uploader_id),
         "uploaderName": evidence.uploader.name,
-        "createdAt": evidence.created_at.isoformat(),
+        "createdAt": api_datetime(evidence.created_at),
     }
 
 
@@ -102,7 +103,7 @@ def serialize_subtask_summary(subtask) -> dict:
         "status": subtask.status,
         "assigneeId": str(subtask.assignee_id),
         "assigneeName": subtask.assignee.name,
-        "dueDate": subtask.due_date.isoformat() if subtask.due_date else None,
+        "dueDate": api_datetime(subtask.due_date),
         "priority": subtask.priority,
         "evidenceRequired": subtask.evidence_required,
     }
@@ -119,7 +120,7 @@ def serialize_voice_recording(vr) -> dict | None:
         "confidenceScore": vr.confidence_score,
         "hasAudio": bool(vr.audio_url),
         "carryVoiceRecording": vr.carry_voice_recording,
-        "createdAt": vr.created_at.isoformat(),
+        "createdAt": api_datetime(vr.created_at),
     }
 
 
@@ -146,7 +147,7 @@ class TaskListItemSerializer(serializers.Serializer):
             "status": instance.status,
             "acceptanceStatus": instance.acceptance_status,
             "priority": instance.priority,
-            "dueDate": instance.due_date.isoformat() if instance.due_date else None,
+            "dueDate": api_datetime(instance.due_date),
             "isArchived": instance.is_archived,
             "evidenceRequired": instance.evidence_required,
             "parentTaskId": str(instance.parent_task_id) if instance.parent_task_id else None,
@@ -160,8 +161,8 @@ class TaskListItemSerializer(serializers.Serializer):
             "doneSubtaskCount": instance.done_subtask_count_annotated,
             "commentCount": instance.comment_count_annotated,
             "latestComment": serialize_comment(latest_comment) if latest_comment else None,
-            "createdAt": instance.created_at.isoformat(),
-            "updatedAt": instance.updated_at.isoformat(),
+            "createdAt": api_datetime(instance.created_at),
+            "updatedAt": api_datetime(instance.updated_at),
         }
 
 
@@ -175,12 +176,12 @@ class TaskDetailSerializer(serializers.Serializer):
             "status": task.status,
             "acceptanceStatus": task.acceptance_status,
             "priority": task.priority,
-            "dueDate": task.due_date.isoformat() if task.due_date else None,
+            "dueDate": api_datetime(task.due_date),
             "description": task.description,
             "isArchived": task.is_archived,
             "evidenceRequired": task.evidence_required,
             "parentTaskId": str(task.parent_task_id) if task.parent_task_id else None,
-            "acceptedAt": task.accepted_at.isoformat() if task.accepted_at else None,
+            "acceptedAt": api_datetime(task.accepted_at),
             "assignerId": str(task.assigner_id),
             "assignerName": task.assigner.name,
             "assigneeId": str(task.assignee_id),
@@ -192,6 +193,6 @@ class TaskDetailSerializer(serializers.Serializer):
             "comments": [serialize_comment(c) for c in task.comments.select_related("author").all()],
             "evidence": [serialize_evidence(e) for e in task.evidence.select_related("uploader").all()],
             "voiceRecording": serialize_voice_recording(getattr(task, "voice_recording", None)),
-            "createdAt": task.created_at.isoformat(),
-            "updatedAt": task.updated_at.isoformat(),
+            "createdAt": api_datetime(task.created_at),
+            "updatedAt": api_datetime(task.updated_at),
         }

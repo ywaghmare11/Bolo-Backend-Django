@@ -165,6 +165,41 @@ stated RPO/RTO anywhere in this repo's docs before this pass.
   non-current versions after a reasonable window (e.g. 30 days) before real
   user data lives in it.
 
+## Timezone
+
+`TIME_ZONE = "Asia/Kolkata"` in `config/settings/base.py`, for every organisation. It decides
+what "today" and "this week" mean, when Celery beat's jobs run (due-date emails at 07:00
+India time) and when AI budgets reset. PostgreSQL still stores UTC, and log timestamps stay
+in UTC.
+
+- **Calendar dates:** use `timezone.localdate()`. Never call `.date()` on a value read from
+  the database: it is UTC, so a task due at midnight India time gives the previous day.
+- **API responses:** send datetimes through `apps/common/datetimes.py:api_datetime()`, which
+  always produces `+05:30`. A test fails if a serializer, view or service formats one itself.
+- **Restart web, worker and beat together** when deploying, so they agree on the day.
+
+**Check before the first deployment with this setting.** The UTC version marked tasks
+overdue on their due day if they had no time set. Nothing corrects them automatically: a task
+stays `OVERDUE` until its due date is edited. This read-only query lists the ones still
+wrong at the time it runs; the due day has passed for any others:
+
+```python
+Task.objects.filter(status="OVERDUE", due_date__date__gte=timezone.localdate())
+```
+
+**Known frontend issues, not fixed here** (`bolo-web`, needs its own change):
+
+- `src/pages/DelegatedTasksPage/index.tsx` builds today, tomorrow and each due date with
+  `toISOString().slice(0, 10)`, which is the UTC date. A date-only task shows under "Needs
+  attention" a day early and drops out on its due day.
+- `src/utils/applyVoiceFilters.ts` compares the first 10 characters of the API's date (now
+  the India date) with today and tomorrow taken from `toISOString()` (the UTC date). The
+  "due today" and "due tomorrow" voice filters are wrong between 00:00 and 05:30.
+  Its "overdue" filter compares exact times, so a date-only task counts as overdue
+  throughout its due day.
+
+Both should use the browser's local date, as `TaskViewCard/utils.ts` already does.
+
 ## Metrics and alerts
 
 No new metrics library is being added here (django-prometheus/Sentry stay
@@ -195,7 +230,7 @@ CloudWatch Logs metric filter over a structured log line this app already emits.
   `AI_DAILY_LIMIT_PER_TENANT`/`AI_DAILY_LIMIT_PER_USER` for the day. Check the
   `ai_usage` logs for that tenant/user to see whether it's legitimate heavy use
   (raise the limit) or something spinning in a retry loop (fix the caller).
-  Counters reset at UTC midnight (24h TTL from first use that day).
+  Counters reset at midnight India time.
 - **`429` on `/tasks/extract`, `/search/*`, `/auth/verify-otp`, `/auth/refresh`
   without an `AI_BUDGET_EXCEEDED` code**: the per-minute `ScopedRateThrottle` on
   that endpoint's scope tripped instead — a burst, not a daily-budget issue. See

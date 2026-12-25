@@ -1,5 +1,6 @@
 from rest_framework import serializers
 
+from apps.common.datetimes import api_datetime
 from apps.common.enums import OrgRoleLevel
 
 ALLOWED_IMAGE_CONTENT_TYPES = ["image/jpeg", "image/png", "image/heic"]
@@ -70,9 +71,9 @@ def serialize_broadcast_list_item(broadcast, *, include_has_acknowledged: bool) 
         "ackCount": broadcast.ack_count_annotated,
         "imageUrl": broadcast_image_path(broadcast),
         "status": broadcast.status,
-        "expiresAt": broadcast.expires_at.isoformat() if broadcast.expires_at else None,
-        "createdAt": broadcast.created_at.isoformat(),
-        "updatedAt": broadcast.updated_at.isoformat(),
+        "expiresAt": api_datetime(broadcast.expires_at),
+        "createdAt": api_datetime(broadcast.created_at),
+        "updatedAt": api_datetime(broadcast.updated_at),
     }
     if include_has_acknowledged:
         data["hasAcknowledged"] = bool(broadcast.has_acknowledged_annotated)

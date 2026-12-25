@@ -1,5 +1,6 @@
 from rest_framework import serializers
 
+from apps.common.datetimes import api_datetime
 from apps.common.enums import EvidenceType
 
 # .xls (legacy binary Excel) accepted alongside .xlsx, per the 2026-08-03 upstream sync.
@@ -44,5 +45,5 @@ def serialize_evidence(evidence) -> dict:
         "fileSize": evidence.file_size,
         "fileType": evidence.file_type,
         "caption": evidence.caption,
-        "createdAt": evidence.created_at.isoformat(),
+        "createdAt": api_datetime(evidence.created_at),
     }

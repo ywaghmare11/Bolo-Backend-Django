@@ -1,3 +1,4 @@
+from apps.common.datetimes import api_datetime
 from apps.notifications.nudge_rules import DUE_PROXIMITY_CAPS
 
 
@@ -14,8 +15,8 @@ def serialize_notification(notification) -> dict:
         "entityTitle": notification.entity_title,
         "entityContext": notification.entity_context,
         "isRead": notification.is_read,
-        "readAt": notification.read_at.isoformat() if notification.read_at else None,
-        "createdAt": notification.created_at.isoformat(),
+        "readAt": api_datetime(notification.read_at),
+        "createdAt": api_datetime(notification.created_at),
     }
 
 _FOLLOWUP_SUBTITLES = {
@@ -36,7 +37,7 @@ def serialize_followup_nudge(notification, task, kind, counter) -> dict:
         "skipCount": counter.skip_count,
         "skipCap": None,
         "escalation": None,
-        "createdAt": notification.created_at.isoformat(),
+        "createdAt": api_datetime(notification.created_at),
     }
 
 
@@ -52,5 +53,5 @@ def serialize_due_proximity_nudge(notification, task, bucket, counter) -> dict:
         "skipCount": counter.skip_count,
         "skipCap": DUE_PROXIMITY_CAPS[bucket],
         "escalation": {"toName": task.assigner.name},
-        "createdAt": notification.created_at.isoformat(),
+        "createdAt": api_datetime(notification.created_at),
     }

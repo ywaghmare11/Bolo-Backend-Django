@@ -1,4 +1,5 @@
 import pytest
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.common.enums import OrgRoleLevel, Vertical
@@ -230,7 +231,7 @@ class TestListMembers:
             "roleLabel": "HoD",
             "departmentName": "Physics",
             "canBroadcast": True,
-            "joinedAt": TenantMembership.objects.get(tenant=tenant).joined_at.isoformat(),
+            "joinedAt": timezone.localtime(TenantMembership.objects.get(tenant=tenant).joined_at).isoformat(),
         }
 
     def test_ordered_by_name_and_paginated(self, admin):

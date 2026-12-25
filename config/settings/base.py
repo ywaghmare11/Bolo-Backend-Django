@@ -131,7 +131,9 @@ AUTH_PASSWORD_VALIDATORS = [
 # https://docs.djangoproject.com/en/6.0/topics/i18n/
 
 LANGUAGE_CODE = "en-us"
-TIME_ZONE = "UTC"
+# Decides what "today" means, when Celery beat's crontabs fire and when AI budgets reset.
+# Storage is unaffected: with USE_TZ, PostgreSQL still holds UTC.
+TIME_ZONE = "Asia/Kolkata"
 USE_I18N = True
 USE_TZ = True
 

@@ -344,11 +344,11 @@ class TestBroadcastList:
         published = _create_draft(client, audienceDeptIds=[str(dept_cs.id)]).data["data"]
         client.post(f"/api/v1/broadcast-notices/{published['id']}/publish/")
 
-        future_from = (timezone.now() + timedelta(days=1)).date().isoformat()
+        future_from = (timezone.localdate() + timedelta(days=1)).isoformat()
         resp = client.get(f"/api/v1/broadcast-notices/?view=sent&from={future_from}")
         assert len(resp.data["data"]) == 0
 
-        past_from = (timezone.now() - timedelta(days=1)).date().isoformat()
+        past_from = (timezone.localdate() - timedelta(days=1)).isoformat()
         resp2 = client.get(f"/api/v1/broadcast-notices/?view=sent&from={past_from}")
         assert len(resp2.data["data"]) == 1
 

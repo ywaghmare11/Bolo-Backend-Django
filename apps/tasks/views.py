@@ -4,6 +4,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
+from apps.common.datetimes import api_datetime
 from apps.common.exceptions import ValidationError
 from apps.common.pagination import BoloPageNumberPagination
 from apps.common.responses import success_response
@@ -106,7 +107,7 @@ class TaskAcceptView(APIView):
     def post(self, request, task_id):
         task = TaskService.accept_task(request.user, request.tenant_id, task_id)
         return success_response(
-            {"status": task.status, "acceptedAt": task.accepted_at.isoformat()},
+            {"status": task.status, "acceptedAt": api_datetime(task.accepted_at)},
             "Task accepted",
         )
 
@@ -175,7 +176,7 @@ class SubtaskAcceptView(APIView):
         TaskService.get_subtask_or_404(request.tenant_id, task_id, subtask_id)
         subtask = TaskService.accept_task(request.user, request.tenant_id, subtask_id)
         return success_response(
-            {"status": subtask.status, "acceptedAt": subtask.accepted_at.isoformat()},
+            {"status": subtask.status, "acceptedAt": api_datetime(subtask.accepted_at)},
             "Subtask accepted",
         )
 

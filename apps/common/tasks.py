@@ -1,7 +1,12 @@
+import structlog
 from celery import shared_task
 
+logger = structlog.get_logger("bolo")
 
-@shared_task(name="apps.common.write_audit_log")
+
+# Quick single-row write -- generous enough to absorb a slow DB round trip, tight
+# enough that a genuinely hung write doesn't hold a worker slot indefinitely.
+@shared_task(name="apps.common.write_audit_log", soft_time_limit=15, time_limit=20)
 def write_audit_log_task(
     *, tenant_id, actor_id, entity_type, entity_id, action, before, after,
     actor_type=None, metadata=None,
@@ -31,3 +36,19 @@ def write_audit_log_task(
         after=after,
         metadata=metadata,
     )
+
+
+# Trivial single-command check -- there was previously zero visibility into whether
+# the worker pool was keeping up, beyond noticing a task simply took longer to run.
+@shared_task(name="apps.common.log_queue_depth", soft_time_limit=5, time_limit=10)
+def log_queue_depth():
+    """Logs the current length of Celery's default broker queue so a CloudWatch Logs
+    metric filter (or equivalent) can alarm on a growing backlog. Reads the raw Redis
+    list length directly via django-redis's connection helper -- the same Redis
+    instance already backs CACHES and the Celery broker, so this adds no new
+    dependency or connection, just one LLEN call."""
+    from django_redis import get_redis_connection
+
+    conn = get_redis_connection("default")
+    depth = conn.llen("celery")  # Celery's default queue name, per config/celery.py
+    logger.info("celery_queue_depth", queue="celery", depth=depth)

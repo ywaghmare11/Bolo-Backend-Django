@@ -45,6 +45,16 @@ class TestTaskExtractValidation:
         resp = APIClient().post("/api/v1/tasks/extract/", {"text": "remind Bob tomorrow"}, format="json")
         assert resp.status_code == 401
 
+    def test_ip_throttled_past_ai_extract_scope(self, tenant, alice, settings):
+        """ai_extract scope (20/min) -- cost-control burst guard."""
+        settings.OPENAI_API_KEY = ""  # keep this fast/deterministic: null-fallback path
+        client = _authed_client(alice, tenant.id)
+        for _ in range(20):
+            resp = client.post("/api/v1/tasks/extract/", {"text": "remind Bob tomorrow"}, format="json")
+            assert resp.status_code != 429
+        resp = client.post("/api/v1/tasks/extract/", {"text": "remind Bob tomorrow"}, format="json")
+        assert resp.status_code == 429
+
 
 @pytest.mark.django_db
 class TestTaskExtractAiUnavailableFallback:
@@ -88,7 +98,7 @@ class TestTaskExtractAiUnavailableFallback:
 
     def test_malformed_non_dict_ai_output_falls_back(self, tenant, alice, settings, monkeypatch):
         settings.OPENAI_API_KEY = "sk-fake-for-test"
-        monkeypatch.setattr(ai_extract, "call_openai_extract", lambda text: ["not", "a", "dict"])
+        monkeypatch.setattr(ai_extract, "call_openai_extract", lambda text, *a, **kw: ["not", "a", "dict"])
         resp = _authed_client(alice, tenant.id).post(
             "/api/v1/tasks/extract/", {"text": "ask Bob to submit the report by Friday"}, format="json",
         )
@@ -99,12 +109,58 @@ class TestTaskExtractAiUnavailableFallback:
 
 
 @pytest.mark.django_db
+class TestTaskExtractAiBudgetGuard:
+    def test_daily_per_user_budget_exceeded_returns_429_not_a_silent_fallback(
+        self, tenant, alice, settings, monkeypatch,
+    ):
+        """AI_BUDGET_EXCEEDED must reach the client as a real 429 -- it lives outside
+        extract_fields()'s try/except-AI-unavailable block precisely so it's never
+        swallowed into a "successful" all-null response."""
+        settings.OPENAI_API_KEY = "sk-fake-for-test"
+        settings.AI_DAILY_LIMIT_PER_USER = 1
+        monkeypatch.setattr(
+            ai_extract, "call_openai_extract",
+            lambda text, *a, **kw: {"title": "x", "personName": None, "dueDate": None, "priority": None},
+        )
+        client = _authed_client(alice, tenant.id)
+
+        ok = client.post("/api/v1/tasks/extract/", {"text": "remind Bob tomorrow"}, format="json")
+        assert ok.status_code == 200
+
+        over = client.post("/api/v1/tasks/extract/", {"text": "remind Bob about something else"}, format="json")
+        assert over.status_code == 429
+        assert over.data["error"]["code"] == "AI_BUDGET_EXCEEDED"
+
+    def test_daily_per_tenant_budget_exceeded_returns_429(self, tenant, settings, monkeypatch):
+        settings.OPENAI_API_KEY = "sk-fake-for-test"
+        settings.AI_DAILY_LIMIT_PER_USER = 1000  # isolate the tenant cap from the user cap
+        settings.AI_DAILY_LIMIT_PER_TENANT = 1
+        monkeypatch.setattr(
+            ai_extract, "call_openai_extract",
+            lambda text, *a, **kw: {"title": "x", "personName": None, "dueDate": None, "priority": None},
+        )
+        first_user = UserFactory(tenant=tenant, name="First")
+        second_user = UserFactory(tenant=tenant, name="Second")
+
+        ok = _authed_client(first_user, tenant.id).post(
+            "/api/v1/tasks/extract/", {"text": "remind Bob tomorrow"}, format="json",
+        )
+        assert ok.status_code == 200
+
+        over = _authed_client(second_user, tenant.id).post(
+            "/api/v1/tasks/extract/", {"text": "remind Bob about something else"}, format="json",
+        )
+        assert over.status_code == 429
+        assert over.data["error"]["code"] == "AI_BUDGET_EXCEEDED"
+
+
+@pytest.mark.django_db
 class TestTaskExtractSuccessfulExtraction:
     def test_full_extraction_returned(self, tenant, alice, settings, monkeypatch):
         settings.OPENAI_API_KEY = "sk-fake-for-test"
         monkeypatch.setattr(
             ai_extract, "call_openai_extract",
-            lambda text: {
+            lambda text, *a, **kw: {
                 "title": "Submit the self-study report",
                 "personName": "Bob Iyer",
                 "dueDate": "2026-08-28",
@@ -130,7 +186,7 @@ class TestTaskExtractSuccessfulExtraction:
         settings.OPENAI_API_KEY = "sk-fake-for-test"
         monkeypatch.setattr(
             ai_extract, "call_openai_extract",
-            lambda text: {
+            lambda text, *a, **kw: {
                 "title": "Buy printer paper",
                 "personName": None,
                 "dueDate": None,
@@ -150,7 +206,7 @@ class TestTaskExtractSuccessfulExtraction:
 class TestTaskExtractPartialOrInvalidAiOutput:
     def test_missing_keys_in_ai_response_default_to_null(self, tenant, alice, settings, monkeypatch):
         settings.OPENAI_API_KEY = "sk-fake-for-test"
-        monkeypatch.setattr(ai_extract, "call_openai_extract", lambda text: {"title": "Call the vendor"})
+        monkeypatch.setattr(ai_extract, "call_openai_extract", lambda text, *a, **kw: {"title": "Call the vendor"})
         resp = _authed_client(alice, tenant.id).post(
             "/api/v1/tasks/extract/", {"text": "call the vendor"}, format="json",
         )
@@ -163,7 +219,7 @@ class TestTaskExtractPartialOrInvalidAiOutput:
         settings.OPENAI_API_KEY = "sk-fake-for-test"
         monkeypatch.setattr(
             ai_extract, "call_openai_extract",
-            lambda text: {
+            lambda text, *a, **kw: {
                 "title": "Follow up", "personName": None, "dueDate": "next Friday-ish", "priority": None,
             },
         )
@@ -177,7 +233,7 @@ class TestTaskExtractPartialOrInvalidAiOutput:
         settings.OPENAI_API_KEY = "sk-fake-for-test"
         monkeypatch.setattr(
             ai_extract, "call_openai_extract",
-            lambda text: {
+            lambda text, *a, **kw: {
                 "title": "Do the thing", "personName": None, "dueDate": None, "priority": "ultra-mega",
             },
         )
@@ -191,7 +247,7 @@ class TestTaskExtractPartialOrInvalidAiOutput:
         settings.OPENAI_API_KEY = "sk-fake-for-test"
         monkeypatch.setattr(
             ai_extract, "call_openai_extract",
-            lambda text: {"title": 12345, "personName": None, "dueDate": None, "priority": None},
+            lambda text, *a, **kw: {"title": 12345, "personName": None, "dueDate": None, "priority": None},
         )
         resp = _authed_client(alice, tenant.id).post(
             "/api/v1/tasks/extract/", {"text": "some text"}, format="json",

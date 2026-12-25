@@ -522,3 +522,36 @@ class TestBroadcastTenantIsolation:
         )
         assert other_client.delete(f"/api/v1/broadcast-notices/{draft['id']}/").status_code == 404
         assert BroadcastNotice.objects.filter(id=draft["id"]).exists()
+
+
+@pytest.mark.django_db
+class TestBroadcastFanoutIsolation:
+    """Regression test for the per-recipient try/except in broadcast_fanout_task --
+    before that fix, one recipient's dispatch_notification failure aborted the loop
+    and silently dropped notifications to every recipient after it."""
+
+    def test_one_recipient_failing_does_not_block_the_rest_of_the_audience(
+        self, tenant, sender, cs_faculty, civil_faculty, monkeypatch,
+    ):
+        from apps.broadcasts import tasks as broadcast_tasks
+
+        broadcast = BroadcastNotice.objects.create(
+            tenant_id=tenant.id, sender=sender, message_html="<p>Test broadcast</p>",
+            message_json={}, expires_at=timezone.now() + timedelta(days=1),
+        )
+
+        real_dispatch = broadcast_tasks.dispatch_notification
+
+        def _flaky_dispatch(*, recipient, **kwargs):
+            if recipient.id == cs_faculty.id:
+                raise RuntimeError("simulated notification failure for one recipient")
+            return real_dispatch(recipient=recipient, **kwargs)
+
+        monkeypatch.setattr(broadcast_tasks, "dispatch_notification", _flaky_dispatch)
+
+        # Should not raise -- the failing recipient is caught and logged, not
+        # allowed to abort the loop.
+        broadcast_tasks.broadcast_fanout_task(str(broadcast.id), [str(cs_faculty.id), str(civil_faculty.id)])
+
+        assert not Notification.objects.filter(recipient=cs_faculty, type="BROADCAST_POSTED").exists()
+        assert Notification.objects.filter(recipient=civil_faculty, type="BROADCAST_POSTED").exists()

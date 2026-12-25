@@ -24,6 +24,18 @@ SECURE_PROXY_SSL_HEADER = (
     env("SECURE_PROXY_SSL_HEADER_NAME", default="HTTP_X_FORWARDED_PROTO"),
     "https",
 )
+# Django's own defaults already cover these three (SECURE_CONTENT_TYPE_NOSNIFF=True,
+# X_FRAME_OPTIONS="DENY", SECURE_REFERRER_POLICY="same-origin" since Django 3.0+) --
+# declared explicitly anyway so a security review of this file doesn't have to trust
+# that the framework default hasn't changed.
+SECURE_CONTENT_TYPE_NOSNIFF = True
+X_FRAME_OPTIONS = "DENY"
+SECURE_REFERRER_POLICY = "same-origin"
+# Only matters for the session+CSRF-token-based Django admin (the JWT-cookie API
+# doesn't use Django's CSRF middleware -- see docs/ops/security.md). Empty by default;
+# populate with the admin's real https:// origin(s) once it's ever reached through a
+# domain that differs from ALLOWED_HOSTS (e.g. a CloudFront domain in front of the ALB).
+CSRF_TRUSTED_ORIGINS = env.list("CSRF_TRUSTED_ORIGINS", default=[])
 
 # CORS -- only needed when a browser SPA is served from a different origin than
 # this API (e.g. the admin console on its own CloudFront domain). Inert until

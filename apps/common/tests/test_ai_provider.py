@@ -1,0 +1,166 @@
+import json
+
+import pytest
+
+from apps.common import ai_provider
+from apps.common.exceptions import AppError
+from apps.tenants.factories import TenantFactory
+from apps.users.factories import UserFactory
+
+
+class _FakeUsage:
+    def __init__(self, prompt_tokens, completion_tokens):
+        self.prompt_tokens = prompt_tokens
+        self.completion_tokens = completion_tokens
+        self.total_tokens = prompt_tokens + completion_tokens
+
+
+class _FakeMessage:
+    def __init__(self, content):
+        self.content = content
+
+
+class _FakeChoice:
+    def __init__(self, content):
+        self.message = _FakeMessage(content)
+
+
+class _FakeResponse:
+    def __init__(self, content, prompt_tokens=10, completion_tokens=5):
+        self.choices = [_FakeChoice(content)]
+        self.usage = _FakeUsage(prompt_tokens, completion_tokens)
+
+
+class _FakeCompletions:
+    def __init__(self, calls, response_body):
+        self._calls = calls
+        self._response_body = response_body
+
+    def create(self, **kwargs):
+        self._calls.append(kwargs)
+        return _FakeResponse(json.dumps(self._response_body))
+
+
+class _FakeChat:
+    def __init__(self, calls, response_body):
+        self.completions = _FakeCompletions(calls, response_body)
+
+
+class _FakeOpenAI:
+    """Stands in for `openai.OpenAI(...)` -- captures every call() kwargs list into
+    a shared list the test passed in, so assertions can inspect what was actually
+    sent (max_tokens, model, etc.) without a real API call."""
+
+    def __init__(self, calls, response_body):
+        self._calls = calls
+        self._response_body = response_body
+
+    def __call__(self, api_key=None):
+        return type("Client", (), {"chat": _FakeChat(self._calls, self._response_body)})()
+
+
+@pytest.fixture
+def tenant():
+    return TenantFactory()
+
+
+@pytest.fixture
+def user(tenant):
+    return UserFactory(tenant=tenant)
+
+
+@pytest.mark.django_db
+class TestCheckAiBudget:
+    def test_under_limit_does_not_raise(self, tenant, user, settings):
+        settings.AI_DAILY_LIMIT_PER_USER = 5
+        settings.AI_DAILY_LIMIT_PER_TENANT = 50
+        ai_provider.check_ai_budget(tenant.id, user.id, "test_feature")  # should not raise
+
+    def test_per_user_limit_exceeded_raises_429(self, tenant, user, settings):
+        settings.AI_DAILY_LIMIT_PER_USER = 2
+        settings.AI_DAILY_LIMIT_PER_TENANT = 1000
+        ai_provider.check_ai_budget(tenant.id, user.id, "test_feature")
+        ai_provider.check_ai_budget(tenant.id, user.id, "test_feature")
+        with pytest.raises(AppError) as exc:
+            ai_provider.check_ai_budget(tenant.id, user.id, "test_feature")
+        assert exc.value.status_code == 429
+        assert exc.value.code == "AI_BUDGET_EXCEEDED"
+
+    def test_per_tenant_limit_is_shared_across_users(self, tenant, settings):
+        settings.AI_DAILY_LIMIT_PER_USER = 1000
+        settings.AI_DAILY_LIMIT_PER_TENANT = 2
+        user_a = UserFactory(tenant=tenant)
+        user_b = UserFactory(tenant=tenant)
+        ai_provider.check_ai_budget(tenant.id, user_a.id, "test_feature")
+        ai_provider.check_ai_budget(tenant.id, user_b.id, "test_feature")
+        with pytest.raises(AppError) as exc:
+            ai_provider.check_ai_budget(tenant.id, user_a.id, "test_feature")
+        assert exc.value.code == "AI_BUDGET_EXCEEDED"
+
+    def test_different_tenants_have_independent_budgets(self, settings):
+        settings.AI_DAILY_LIMIT_PER_USER = 1
+        settings.AI_DAILY_LIMIT_PER_TENANT = 1000
+        tenant_a, tenant_b = TenantFactory(), TenantFactory()
+        user_a = UserFactory(tenant=tenant_a)
+        user_b = UserFactory(tenant=tenant_b)
+        ai_provider.check_ai_budget(tenant_a.id, user_a.id, "test_feature")
+        # Different tenant/user -- must not be affected by tenant_a's exhausted budget.
+        ai_provider.check_ai_budget(tenant_b.id, user_b.id, "test_feature")
+
+
+@pytest.mark.django_db
+class TestChatCompletion:
+    def test_calls_openai_with_max_tokens_and_returns_parsed_json(self, settings, monkeypatch):
+        settings.AI_MAX_OUTPUT_TOKENS = 321
+        calls = []
+        monkeypatch.setattr("openai.OpenAI", _FakeOpenAI(calls, {"result": "ok"}))
+
+        result = ai_provider.chat_completion(
+            feature="test_feature", tenant_id=None, user_id=None, model="gpt-4o-mini",
+            system_prompt="sys", user_content="hello", timeout=8,
+        )
+        assert result == {"result": "ok"}
+        assert len(calls) == 1
+        assert calls[0]["max_tokens"] == 321
+        assert calls[0]["model"] == "gpt-4o-mini"
+
+    def test_dedup_cache_hit_skips_the_second_openai_call(self, settings, monkeypatch):
+        calls = []
+        monkeypatch.setattr("openai.OpenAI", _FakeOpenAI(calls, {"result": "cached-me"}))
+        key = ai_provider.make_dedup_cache_key("test_feature", "tenant-1", "user-1", "same input")
+
+        first = ai_provider.chat_completion(
+            feature="test_feature", tenant_id="tenant-1", user_id="user-1", model="gpt-4o-mini",
+            system_prompt="sys", user_content="hello", timeout=8, dedup_cache_key=key,
+        )
+        second = ai_provider.chat_completion(
+            feature="test_feature", tenant_id="tenant-1", user_id="user-1", model="gpt-4o-mini",
+            system_prompt="sys", user_content="hello", timeout=8, dedup_cache_key=key,
+        )
+        assert first == second == {"result": "cached-me"}
+        assert len(calls) == 1  # the second call was served from cache, not OpenAI
+
+    def test_no_dedup_key_calls_openai_every_time(self, settings, monkeypatch):
+        calls = []
+        monkeypatch.setattr("openai.OpenAI", _FakeOpenAI(calls, {"result": "x"}))
+
+        ai_provider.chat_completion(
+            feature="test_feature", tenant_id=None, user_id=None, model="gpt-4o-mini",
+            system_prompt="sys", user_content="hello", timeout=8,
+        )
+        ai_provider.chat_completion(
+            feature="test_feature", tenant_id=None, user_id=None, model="gpt-4o-mini",
+            system_prompt="sys", user_content="hello", timeout=8,
+        )
+        assert len(calls) == 2
+
+
+class TestEstimateCostUsd:
+    def test_known_model_computes_cost(self, settings):
+        settings.AI_COST_PER_1K_TOKENS_USD = {"gpt-4o-mini": {"input": 0.15, "output": 0.60}}
+        cost = ai_provider._estimate_cost_usd("gpt-4o-mini", prompt_tokens=1000, completion_tokens=1000)
+        assert cost == pytest.approx(0.75)
+
+    def test_unknown_model_returns_none_rather_than_raising(self, settings):
+        settings.AI_COST_PER_1K_TOKENS_USD = {"gpt-4o-mini": {"input": 0.15, "output": 0.60}}
+        assert ai_provider._estimate_cost_usd("some-future-model", 100, 100) is None

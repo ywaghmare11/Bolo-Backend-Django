@@ -13,12 +13,17 @@ ALLOWED_CONTENT_TYPES = {
     "application/vnd.ms-excel": EvidenceType.DOC,
 }
 
+# No dedicated PRD limit for evidence attachments -- same placeholder-cap approach as
+# ProfilePictureService.MAX_IMAGE_SIZE_BYTES, sized generously for the doc/pdf types
+# this endpoint also accepts (larger than a typical photo).
+MAX_EVIDENCE_SIZE_BYTES = 25 * 1024 * 1024
+
 
 class EvidencePresignSerializer(serializers.Serializer):
     taskId = serializers.UUIDField(source="task_id")
     filename = serializers.CharField(max_length=255)
     contentType = serializers.ChoiceField(source="content_type", choices=list(ALLOWED_CONTENT_TYPES))
-    fileSize = serializers.IntegerField(source="file_size", min_value=1)
+    fileSize = serializers.IntegerField(source="file_size", min_value=1, max_value=MAX_EVIDENCE_SIZE_BYTES)
 
 
 class EvidenceConfirmSerializer(serializers.Serializer):

@@ -76,6 +76,45 @@ class TestCancelCascade:
             TaskService.cancel_task(assigner, tenant.id, task.id)
         assert exc.value.code == "TASK_TERMINAL"
 
+    def test_failure_partway_through_subtask_loop_rolls_back_the_whole_cancel(
+        self, tenant, assigner, assignee, monkeypatch,
+    ):
+        """Regression test for the transaction.atomic() wrap around cancel_task's
+        parent-save + subtask-loop -- before that fix, a failure partway through the
+        loop left the parent CANCELLED with only some subtasks cancelled."""
+        parent = TaskFactory(
+            tenant_id=tenant.id, assigner=assigner, assignee=assignee,
+            status=TaskStatus.IN_PROGRESS, due_date=timezone.now() + timedelta(days=10),
+        )
+        first_sub = _subtask(tenant, parent, assignee, assigner, status=TaskStatus.OPEN)
+        second_sub = _subtask(tenant, parent, assignee, assigner, status=TaskStatus.OPEN)
+
+        real_save = Task.save
+        call_count = {"n": 0}
+
+        def _save_and_maybe_boom(self, *args, **kwargs):
+            call_count["n"] += 1
+            # Let the parent's own save through, then blow up on the first subtask
+            # save so the loop fails partway through with more than one subtask
+            # still pending.
+            if call_count["n"] == 2:
+                raise RuntimeError("simulated failure mid-loop")
+            return real_save(self, *args, **kwargs)
+
+        monkeypatch.setattr(Task, "save", _save_and_maybe_boom)
+
+        with pytest.raises(RuntimeError):
+            TaskService.cancel_task(assigner, tenant.id, parent.id)
+
+        parent.refresh_from_db()
+        first_sub.refresh_from_db()
+        second_sub.refresh_from_db()
+        # Without the atomic() wrap, the parent (saved first) would have committed
+        # as CANCELLED even though the loop below it failed.
+        assert parent.status == TaskStatus.IN_PROGRESS
+        assert first_sub.status == TaskStatus.OPEN
+        assert second_sub.status == TaskStatus.OPEN
+
 
 @pytest.mark.django_db
 class TestReassignment:

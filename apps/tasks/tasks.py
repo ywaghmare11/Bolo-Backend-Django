@@ -44,6 +44,10 @@ def _notify_due_proximity(task: Task, type_: str) -> None:
     autoretry_for=(SMTPException,),
     retry_backoff=True,
     retry_kwargs={"max_retries": 3},
+    # Generous relative to a simple write task -- this sweeps/updates every due-today,
+    # due-tomorrow, and newly-overdue task tenant-wide, not a bounded row count.
+    soft_time_limit=240,
+    time_limit=300,
 )
 def task_due_proximity_sweep():
     """Daily EventBridge-equivalent sweep for TASK_DUE_TODAY/TASK_DUE_TOMORROW/

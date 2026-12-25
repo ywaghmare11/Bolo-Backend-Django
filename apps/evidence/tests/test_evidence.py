@@ -106,6 +106,12 @@ class TestEvidencePresign:
         resp = _presign(_authed_client(assigner, tenant.id), task, content_type="application/zip")
         assert resp.status_code == 400
 
+    def test_presign_oversize_file_rejected(self, tenant, assigner, task):
+        from apps.evidence.serializers import MAX_EVIDENCE_SIZE_BYTES
+
+        resp = _presign(_authed_client(assigner, tenant.id), task, file_size=MAX_EVIDENCE_SIZE_BYTES + 1)
+        assert resp.status_code == 400
+
     def test_presign_sanitizes_path_traversal_in_filename(self, tenant, assigner, task, mock_storage):
         _presign(_authed_client(assigner, tenant.id), task, filename="../../etc/passwd")
         key, _, _ = mock_storage["presigned"][0]
@@ -138,6 +144,36 @@ class TestEvidenceConfirm:
         resp = _confirm(client, task, "00000000-0000-0000-0000-000000000000")
         assert resp.status_code == 400
         assert resp.data["error"]["code"] == "EVIDENCE_NOT_PENDING"
+
+    def test_confirm_db_failure_after_s3_copy_cleans_up_the_orphaned_object(
+        self, tenant, assigner, task, mock_storage, monkeypatch,
+    ):
+        """Regression test for the orphan-cleanup fix in EvidenceService.confirm_evidence
+        -- before that fix, a DB failure after the S3 copy left a confirmed S3 object
+        with no Evidence row pointing at it, permanently orphaned."""
+        from apps.evidence.repositories import EvidenceRepository
+
+        client = _authed_client(assigner, tenant.id)
+        presign_resp = _presign(client, task)
+        evidence_id = presign_resp.data["data"]["evidenceId"]
+
+        def _boom(**kwargs):
+            raise RuntimeError("simulated DB failure")
+
+        monkeypatch.setattr(EvidenceRepository, "create", _boom)
+
+        # The DRF exception handler converts the unhandled RuntimeError into a
+        # generic 500 JSON response rather than letting it propagate to the test
+        # client -- the DB-failure/cleanup behavior is what this test actually
+        # verifies, not the transport-level error shape.
+        resp = _confirm(client, task, evidence_id)
+        assert resp.status_code == 500
+
+        assert not Evidence.objects.filter(id=evidence_id).exists()
+        # One copy (unconfirmed -> confirmed), then the cleanup deletes both the
+        # original unconfirmed object (normal flow) and the now-orphaned confirmed one.
+        assert len(mock_storage["copied"]) == 1
+        assert len(mock_storage["deleted"]) == 2
 
     def test_confirm_under_wrong_task_rejected(self, tenant, assigner, assignee, task):
         other_task_resp = _authed_client(assigner, tenant.id).post(

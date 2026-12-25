@@ -368,6 +368,43 @@ class TestAiUnavailableFallback:
 
 
 @pytest.mark.django_db
+class TestSearchAiBudgetGuard:
+    def test_daily_per_user_budget_exceeded_returns_429(self, tenant, alice, settings, monkeypatch):
+        settings.OPENAI_API_KEY = "sk-fake-for-test"
+        settings.AI_DAILY_LIMIT_PER_USER = 1
+        monkeypatch.setattr(
+            ai_classify, "call_openai_classify",
+            lambda *a, **k: {
+                "resolvedKeywords": ["x"], "resolvedAssigneeName": None, "entityScope": "both",
+                "filters": {"status": None, "priority": None, "due": None},
+                "detectedLanguage": "en", "interpretedQuery": None,
+            },
+        )
+        client = _authed_client(alice, tenant.id)
+
+        ok = client.get("/api/v1/search/tasks/?q=first+query")
+        assert ok.status_code == 200
+
+        over = client.get("/api/v1/search/tasks/?q=second+different+query")
+        assert over.status_code == 429
+        assert over.data["error"]["code"] == "AI_BUDGET_EXCEEDED"
+
+
+@pytest.mark.django_db
+class TestSearchThrottle:
+    def test_ip_throttled_past_search_scope(self, tenant, alice, settings):
+        """search scope (60/min) -- cost-control burst guard, shared across both
+        /search/tasks and /search/stickies."""
+        settings.OPENAI_API_KEY = ""  # keep this fast/deterministic: raw keyword fallback
+        client = _authed_client(alice, tenant.id)
+        for i in range(60):
+            resp = client.get(f"/api/v1/search/tasks/?q=query{i % 5}")
+            assert resp.status_code != 429
+        resp = client.get("/api/v1/search/tasks/?q=one+more")
+        assert resp.status_code == 429
+
+
+@pytest.mark.django_db
 class TestStickySearch:
     def test_matches_own_sticky_text(self, tenant, alice):
         StickyNote.objects.create(user=alice, text="Prepare NAAC agenda for staff meeting")

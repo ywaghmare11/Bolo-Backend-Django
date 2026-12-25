@@ -14,13 +14,13 @@ Phase 9's requirement -- "must keep working if OpenAI is down, slow, or
 unconfigured" -- Celery retries would only help a background job, not a request
 still waiting on its response.
 """
-import json
 from datetime import date
 
 import structlog
 from django.conf import settings
 from django.utils import timezone
 
+from apps.common import ai_provider
 from apps.common.enums import Priority
 
 logger = structlog.get_logger("bolo")
@@ -63,24 +63,26 @@ def _default_extraction() -> dict:
     return {"title": None, "assignee_hint": None, "due_date": None, "priority": None}
 
 
-def call_openai_extract(text: str) -> dict:
+def call_openai_extract(text: str, tenant_id=None, user_id=None) -> dict:
     """The single external-call boundary. Tests monkeypatch this function
     directly rather than hitting a real API, same pattern as
-    apps.search.ai_classify.call_openai_classify."""
-    from openai import OpenAI
-
-    client = OpenAI(api_key=settings.OPENAI_API_KEY)
+    apps.search.ai_classify.call_openai_classify. Routes through
+    apps.common.ai_provider for max_tokens/usage-logging/dedup-caching -- the
+    budget check itself happens one level up in extract_fields(), not here, so a
+    budget rejection isn't swallowed by this function's caller's AI-unavailable
+    fallback."""
     system_prompt = SYSTEM_PROMPT_TEMPLATE.format(today=timezone.now().date().isoformat())
-    response = client.chat.completions.create(
+    dedup_key = ai_provider.make_dedup_cache_key("task_extract", tenant_id, user_id, text)
+    return ai_provider.chat_completion(
+        feature="task_extract",
+        tenant_id=tenant_id,
+        user_id=user_id,
         model=settings.OPENAI_EXTRACT_MODEL,
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": text},
-        ],
-        response_format={"type": "json_object"},
+        system_prompt=system_prompt,
+        user_content=text,
         timeout=AI_TIMEOUT_SECONDS,
+        dedup_cache_key=dedup_key,
     )
-    return json.loads(response.choices[0].message.content)
 
 
 def _normalize_text(value, max_length=255) -> str | None:
@@ -114,12 +116,17 @@ def _normalize_extraction(raw: dict) -> dict:
     }
 
 
-def extract_fields(text: str) -> dict:
+def extract_fields(text: str, tenant_id=None, user_id=None) -> dict:
     if not settings.OPENAI_API_KEY:
         return _default_extraction()
 
+    # Outside the try/except below on purpose -- AppError(429) must reach the client
+    # as a real rate-limit response, not be caught by the AI-unavailable fallback and
+    # silently turned into a "successful" null response.
+    ai_provider.check_ai_budget(tenant_id, user_id, "task_extract")
+
     try:
-        raw = call_openai_extract(text)
+        raw = call_openai_extract(text, tenant_id, user_id)
     except Exception:
         # Never a hard failure -- covers timeout, network error, and malformed
         # (non-JSON) AI output, all of which json.loads() inside

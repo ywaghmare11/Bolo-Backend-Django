@@ -93,6 +93,29 @@ class TestOtpFlow:
         resp = client.post("/api/v1/auth/logout/")
         assert resp.status_code == 401
 
+    def test_verify_otp_ip_throttled(self):
+        """otp_verify scope (10/min) -- DRF's throttle check runs before the view
+        body, so it trips regardless of whether the email/otp are real."""
+        client = APIClient()
+        for _ in range(10):
+            resp = client.post(
+                "/api/v1/auth/verify-otp/", {"email": "nobody@example.com", "otp": "000000"}, format="json",
+            )
+            assert resp.status_code != 429
+        resp = client.post(
+            "/api/v1/auth/verify-otp/", {"email": "nobody@example.com", "otp": "000000"}, format="json",
+        )
+        assert resp.status_code == 429
+
+    def test_refresh_ip_throttled(self):
+        """token_refresh scope (30/min)."""
+        client = APIClient()
+        for _ in range(30):
+            resp = client.post("/api/v1/auth/refresh/")
+            assert resp.status_code != 429
+        resp = client.post("/api/v1/auth/refresh/")
+        assert resp.status_code == 429
+
 
 @pytest.mark.django_db
 class TestRefreshFlow:

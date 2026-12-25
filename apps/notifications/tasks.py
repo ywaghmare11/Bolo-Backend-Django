@@ -43,7 +43,7 @@ def _has_pending_ai_nudge(recipient, task) -> bool:
     ).exists()
 
 
-@shared_task(name="apps.notifications.ai_nudge_followup_sweep")
+@shared_task(name="apps.notifications.ai_nudge_followup_sweep", soft_time_limit=240, time_limit=300)
 def ai_nudge_followup_sweep():
     """AI_NUDGE_FOLLOWUP -- every 6h, no office-hours gate (domain-model.md
     row 8c). 2 assignee-only conditions, no cap, no escalation."""
@@ -73,6 +73,8 @@ def ai_nudge_followup_sweep():
     autoretry_for=(SMTPException,),
     retry_backoff=True,
     retry_kwargs={"max_retries": 3},
+    soft_time_limit=240,
+    time_limit=300,
 )
 def ai_nudge_due_proximity_sweep():
     """AI_NUDGE_DUE_PROXIMITY -- every 3h, no office-hours gate (domain-model.md

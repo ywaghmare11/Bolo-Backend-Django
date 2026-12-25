@@ -275,14 +275,14 @@ class TaskService:
             raise ConflictError("Task is already completed and archived", code="TASK_TERMINAL")
 
         was_draft = task.status == TaskStatus.DRAFT
-        task.status = TaskStatus.CANCELLED
-        task.save()
-
         affected_user_ids = {task.assigner_id, task.assignee_id}
-        for subtask in task.subtasks.exclude(status=TaskStatus.DONE_D):
-            subtask.status = TaskStatus.CANCELLED
-            subtask.save()
-            affected_user_ids.update((subtask.assigner_id, subtask.assignee_id))
+        with transaction.atomic():
+            task.status = TaskStatus.CANCELLED
+            task.save()
+            for subtask in task.subtasks.exclude(status=TaskStatus.DONE_D):
+                subtask.status = TaskStatus.CANCELLED
+                subtask.save()
+                affected_user_ids.update((subtask.assigner_id, subtask.assignee_id))
         caching.bust_task_counts(tenant_id, *affected_user_ids)
 
         if not was_draft:
@@ -439,5 +439,5 @@ class TaskService:
         return TaskRepository.attach_latest_comments(tasks)
 
     @staticmethod
-    def extract_task_fields(text):
-        return extract_fields(text)
+    def extract_task_fields(text, tenant_id=None, user_id=None):
+        return extract_fields(text, tenant_id, user_id)

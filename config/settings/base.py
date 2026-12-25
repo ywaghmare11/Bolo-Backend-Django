@@ -137,7 +137,18 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": ["apps.auth.authentication.CookieJWTAuthentication"],
-    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    # IsTenantMember is a defense-in-depth marker (apps/common/permissions.py) --
+    # request.tenant_id is already always set by CookieJWTAuthentication whenever a
+    # request authenticates, so this doesn't change behavior for any view that
+    # currently works; it only makes the "every view is tenant-scoped" rule visible in
+    # permission_classes for views (Tasks, Evidence, ...) that never declared their own.
+    # Every AllowAny view (OTP/refresh) and every PlatformAdmin view already declares
+    # its own explicit permission_classes list, which fully replaces this default
+    # rather than appending to it, so neither is affected by this addition.
+    "DEFAULT_PERMISSION_CLASSES": [
+        "rest_framework.permissions.IsAuthenticated",
+        "apps.common.permissions.IsTenantMember",
+    ],
     "DEFAULT_PAGINATION_CLASS": "apps.common.pagination.BoloPageNumberPagination",
     "PAGE_SIZE": 20,
     "EXCEPTION_HANDLER": "config.exception_handler.bolo_exception_handler",
@@ -145,7 +156,7 @@ REST_FRAMEWORK = {
     # (GET /api/v1/schema/). It only reads view metadata -- no runtime behaviour change.
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     # Only apply throttling where a view opts in via throttle_classes/throttle_scope --
-    # not a DEFAULT_THROTTLE_CLASSES global, since only the OTP-request endpoint needs it today.
+    # not a DEFAULT_THROTTLE_CLASSES global, since only a handful of endpoints need it.
     "DEFAULT_THROTTLE_RATES": {
         # Per-IP burst guard, layered on top of AuthService.request_otp's existing
         # per-email 60s resend cooldown (a DB timestamp check -- see apps/auth/services.py).
@@ -153,6 +164,15 @@ REST_FRAMEWORK = {
         # this rate is enforced in Redis so it holds across multiple gunicorn workers/processes,
         # unlike DRF's in-memory cache which is per-process and useless beyond one worker.
         "otp_request": "5/min",
+        # Brute-force guard on OTP verification -- the per-OTP-row 3-attempt lockout
+        # (apps/auth/services.py) stops guessing a single OTP, but not an attacker
+        # cycling across many emails/OTPs from one IP.
+        "otp_verify": "10/min",
+        "token_refresh": "30/min",
+        # Cost control on the two OpenAI-calling endpoints -- a per-minute burst guard,
+        # layered under the daily budget guard in apps/common/ai_provider.py.
+        "ai_extract": "20/min",
+        "search": "60/min",
     },
 }
 
@@ -232,6 +252,14 @@ CELERY_BEAT_SCHEDULE = {
         # domain-model.md row 8d: "Fires every 3h, no office-hours gate."
         "schedule": crontab(minute=0, hour="*/3"),
     },
+    "celery-queue-depth-log": {
+        "task": "apps.common.log_queue_depth",
+        # Cheap visibility into whether the worker pool is falling behind -- there was
+        # previously zero signal for this beyond a task simply taking longer to run.
+        # Every minute is frequent enough for a CloudWatch Logs metric-filter alarm to
+        # react promptly without generating meaningful log volume.
+        "schedule": crontab(minute="*"),
+    },
 }
 
 SIMPLE_JWT = {
@@ -279,6 +307,26 @@ OPENAI_SEARCH_MODEL = env("OPENAI_SEARCH_MODEL", default="gpt-4o-mini")
 # Shares OPENAI_API_KEY with Search -- same "empty key = documented AI-unavailable
 # fallback" contract, not a separate credential to provision.
 OPENAI_EXTRACT_MODEL = env("OPENAI_EXTRACT_MODEL", default="gpt-4o-mini")
+
+# AI cost guardrails (apps/common/ai_provider.py) -- applies to every feature that
+# routes through chat_completion(), currently ai_extract + ai_classify. The per-minute
+# ScopedRateThrottle above stops bursts; these stop sustained per-day spend, which a
+# burst limit alone doesn't. Deliberately coarse (daily, not a token-bucket) -- a
+# simple Redis INCR+TTL counter is enough for a guardrail, not a billing system.
+AI_DAILY_LIMIT_PER_USER = env.int("AI_DAILY_LIMIT_PER_USER", default=50)
+AI_DAILY_LIMIT_PER_TENANT = env.int("AI_DAILY_LIMIT_PER_TENANT", default=500)
+# Output token cap passed as max_tokens on every OpenAI call -- neither call site set
+# one before this, so a pathological response had no upper bound on its own cost.
+AI_MAX_OUTPUT_TOKENS = env.int("AI_MAX_OUTPUT_TOKENS", default=500)
+# Approximate USD cost per 1K tokens, input/output, for the estimated_cost_usd field
+# logged by ai_provider.py. Deliberately approximate -- good enough for trend/alerting,
+# OpenAI's own billing dashboard is the source of truth for actual invoicing. Extend
+# this table when a new model is introduced; an unlisted model logs cost as None
+# rather than raising, since a slightly-stale cost table shouldn't ever fail a request.
+AI_COST_PER_1K_TOKENS_USD = {
+    "gpt-4o-mini": {"input": 0.15, "output": 0.60},
+    "gpt-4o": {"input": 2.50, "output": 10.00},
+}
 
 # Structured logging (ROADMAP.md Phase 10, guidelines.md's Logging section). Every
 # log line is JSON with a "level" key -- both structlog.get_logger() calls (this

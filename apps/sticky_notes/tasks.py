@@ -8,7 +8,7 @@ from apps.sticky_notes.models import StickyNote
 RETENTION_WINDOW_DAYS = 3
 
 
-@shared_task(name="apps.sticky_notes.retention_sweep")
+@shared_task(name="apps.sticky_notes.retention_sweep", soft_time_limit=60, time_limit=90)
 def sticky_note_retention_sweep():
     """Hard-deletes StickyNote rows whose dueAt is more than 3 days in the past.
 
@@ -19,7 +19,7 @@ def sticky_note_retention_sweep():
     StickyNote.objects.filter(due_at__lt=cutoff).delete()
 
 
-@shared_task(name="apps.sticky_notes.reminder_sweep")
+@shared_task(name="apps.sticky_notes.reminder_sweep", soft_time_limit=120, time_limit=180)
 def sticky_note_reminder_sweep():
     """EventBridge-equivalent sweep for REMINDER_FIRED (domain-model.md's W30 note:
     "EventBridge fires REMINDER_FIRED notification for notes where dueAt <= NOW()").

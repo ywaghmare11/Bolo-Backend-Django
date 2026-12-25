@@ -1,6 +1,7 @@
 import os
 import uuid
 
+import structlog
 from django.core.cache import cache
 
 from apps.common import storage
@@ -10,6 +11,8 @@ from apps.evidence.repositories import EvidenceRepository
 from apps.evidence.serializers import ALLOWED_CONTENT_TYPES
 from apps.notifications.services import dispatch_notification
 from apps.tasks.repositories import TaskRepository
+
+logger = structlog.get_logger("bolo")
 
 # Matches the S3 lifecycle rule that deletes anything under unconfirmed/ after 24h
 # (docs/api/api-spec.md §5) -- an abandoned presign shouldn't be confirmable forever.
@@ -91,16 +94,28 @@ class EvidenceService:
         storage.copy_object(pending["unconfirmed_key"], confirmed_key)
         storage.delete_object(pending["unconfirmed_key"])
 
-        evidence = EvidenceRepository.create(
-            id=evidence_id,
-            task_id=task_id,
-            uploader=user,
-            file_url=confirmed_key,
-            file_name=pending["filename"],
-            file_size=pending["file_size"],
-            file_type=ALLOWED_CONTENT_TYPES[pending["content_type"]],
-            caption=caption or None,
-        )
+        try:
+            evidence = EvidenceRepository.create(
+                id=evidence_id,
+                task_id=task_id,
+                uploader=user,
+                file_url=confirmed_key,
+                file_name=pending["filename"],
+                file_size=pending["file_size"],
+                file_type=ALLOWED_CONTENT_TYPES[pending["content_type"]],
+                caption=caption or None,
+            )
+        except Exception:
+            # The S3 copy above already succeeded -- without this, a DB failure here
+            # (e.g. a dropped connection) leaves a confirmed S3 object with no Evidence
+            # row pointing at it, permanently orphaned (nothing else ever references or
+            # cleans up a confirmed/ key). Best-effort delete, then re-raise: the
+            # original DB error is what the caller/exception handler needs to see.
+            try:
+                storage.delete_object(confirmed_key)
+            except Exception:
+                logger.error("evidence_orphan_cleanup_failed", evidence_id=str(evidence_id), key=confirmed_key)
+            raise
         cache.delete(_cache_key(evidence_id))
 
         other_party = task.assignee if user.id == task.assigner_id else task.assigner

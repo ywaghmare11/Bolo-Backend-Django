@@ -18,6 +18,7 @@ from django.conf import settings
 from django.core.cache import cache
 from django.db.models import Q
 
+from apps.common import ai_provider
 from apps.common.enums import Priority, TaskStatus
 from apps.labels.models import ProjectLabel
 from apps.tasks.models import Task
@@ -127,29 +128,31 @@ def _visible_label_names(user, tenant_id) -> list[str]:
     )
 
 
-def call_openai_classify(query: str, source: str, roster: list, label_names: list) -> dict:
+def call_openai_classify(
+    query: str, source: str, roster: list, label_names: list, tenant_id=None, user_id=None,
+) -> dict:
     """The single external-call boundary -- the only place the openai package is
     imported/used. Tests monkeypatch this function directly rather than hitting a
-    real API, same pattern as apps/common/storage.py's boto3 calls."""
-    from openai import OpenAI
-
-    client = OpenAI(api_key=settings.OPENAI_API_KEY)
+    real API, same pattern as apps/common/storage.py's boto3 calls. Routes through
+    apps.common.ai_provider for max_tokens/usage-logging -- no dedup_cache_key here
+    since classify_search_query()'s own CACHE_TTL_SECONDS cache above already
+    dedupes at the whole-classification level, including the deterministic
+    post-processing, not just the raw call."""
     user_payload = json.dumps({
         "query": query,
         "source": source,
         "roster": [name for _, name in roster][:ROSTER_PROMPT_CAP],
         "knownLabels": label_names[:ROSTER_PROMPT_CAP],
     })
-    response = client.chat.completions.create(
+    return ai_provider.chat_completion(
+        feature="search_classify",
+        tenant_id=tenant_id,
+        user_id=user_id,
         model=settings.OPENAI_SEARCH_MODEL,
-        messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": user_payload},
-        ],
-        response_format={"type": "json_object"},
+        system_prompt=SYSTEM_PROMPT,
+        user_content=user_payload,
         timeout=AI_TIMEOUT_SECONDS,
     )
-    return json.loads(response.choices[0].message.content)
 
 
 def _levenshtein_distance(a: str, b: str) -> int:
@@ -275,9 +278,13 @@ def classify_search_query(query: str, source: str, tenant_id, user_id, user) -> 
 
     raw = None
     if settings.OPENAI_API_KEY:
+        # Outside the try/except below on purpose -- AppError(429) must reach the
+        # client as a real rate-limit response, not be caught by the AI-unavailable
+        # fallback and silently turned into a "successful" keyword-only response.
+        ai_provider.check_ai_budget(tenant_id, user_id, "search_classify")
         try:
             label_names = _visible_label_names(user, tenant_id)
-            raw = call_openai_classify(query, source, roster, label_names)
+            raw = call_openai_classify(query, source, roster, label_names, tenant_id, user_id)
         except Exception:
             # Never a hard failure -- docs/api/global-search-ai-contract.md §6:
             # "if the AI call errors, times out, or is unavailable, search falls

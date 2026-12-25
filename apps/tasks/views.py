@@ -1,6 +1,7 @@
 from django.http import StreamingHttpResponse
 from drf_spectacular.utils import extend_schema
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from apps.common.exceptions import ValidationError
@@ -64,11 +65,18 @@ class TaskCountsView(APIView):
 
 
 class TaskExtractView(APIView):
+    # Cost control -- calls OpenAI (apps/tasks/ai_extract.py). Per-minute burst guard;
+    # the daily per-user/tenant budget lives in apps/common/ai_provider.py.
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "ai_extract"
+
     def post(self, request):
         serializer = TaskExtractSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        result = TaskService.extract_task_fields(serializer.validated_data["text"])
+        result = TaskService.extract_task_fields(
+            serializer.validated_data["text"], request.tenant_id, request.user.id,
+        )
         return success_response(serialize_extraction(result), "OK")
 
 

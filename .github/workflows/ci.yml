@@ -80,6 +80,19 @@ jobs:
       # so a vulnerable dependency can't be merged unnoticed.
       - run: pip-audit -r requirements/prod.txt
 
+  secrets:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # full history -- a secret committed then "removed" in a
+                           # later commit is still a leak; gitleaks needs the history
+                           # to catch it, a shallow clone would only see the tip.
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   docker:
     name: Docker image build
     runs-on: ubuntu-latest
@@ -103,3 +116,14 @@ jobs:
             -e DATABASE_URL=sqlite:// -e REDIS_URL=redis://localhost:6379/0 \
             -e ALLOWED_HOSTS=localhost \
             --entrypoint python bolo-backend:ci manage.py check --deploy --fail-level ERROR
+      # Non-blocking for now (continue-on-error) -- surfaces base-image/OS-package
+      # CVEs in the PR without breaking merges until the team sets a severity policy.
+      # pip-audit above already covers the Python dependency set; this covers the
+      # rest of the image (base OS packages, non-pip tooling).
+      - name: Container image scan (Trivy)
+        uses: aquasecurity/trivy-action@0.24.0
+        continue-on-error: true
+        with:
+          image-ref: bolo-backend:ci
+          severity: HIGH,CRITICAL
+          exit-code: "1"

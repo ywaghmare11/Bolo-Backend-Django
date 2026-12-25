@@ -6,3 +6,8 @@ gunicorn==26.0.0
 # nginx sidecar in front of it. Only wired into config/settings/prod.py -- the dev
 # server (`runserver`) serves static on its own.
 whitenoise==6.9.0
+# ASGI server for the "voice" process (apps/voice's Sarvam WebSocket relay,
+# config.asgi:application) -- the REST API keeps running on Gunicorn/WSGI above,
+# completely unchanged; this is only for the new, separate WebSocket process
+# (see docker-compose.yml's "voice" service).
+uvicorn[standard]==0.52.4

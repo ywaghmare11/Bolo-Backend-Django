@@ -37,6 +37,11 @@ INSTALLED_APPS = [
     "rest_framework",
     "drf_spectacular",
     "drf_spectacular_sidecar",
+    # ASGI/WebSocket framework for apps.voice's Sarvam relay -- see ASGI_APPLICATION
+    # below and config/asgi.py. The REST API is untouched, still served via
+    # config.wsgi:application/Gunicorn; this only powers the separate "voice"
+    # process (docker-compose.yml).
+    "channels",
     "apps.common",
     "apps.platform_admin",
     "apps.tenants",
@@ -51,6 +56,7 @@ INSTALLED_APPS = [
     "apps.notifications",
     "apps.audit",
     "apps.search",
+    "apps.voice",
 ]
 
 MIDDLEWARE = [
@@ -95,6 +101,10 @@ TEMPLATES = [
 ]
 
 WSGI_APPLICATION = "config.wsgi.application"
+# Was Django's unused default scaffold value until apps.voice's Sarvam relay --
+# config/asgi.py now actually routes websocket traffic through this. The REST
+# API keeps running on WSGI_APPLICATION/Gunicorn above; ASGI_APPLICATION is only
+# ever used by the separate "voice" process (see docker-compose.yml).
 ASGI_APPLICATION = "config.asgi.application"
 
 
@@ -327,6 +337,30 @@ AI_COST_PER_1K_TOKENS_USD = {
     "gpt-4o-mini": {"input": 0.15, "output": 0.60},
     "gpt-4o": {"input": 2.50, "output": 10.00},
 }
+
+# Sarvam speech-to-text WebSocket relay (apps/voice) -- migrated off the legacy
+# Node backend, which used to own this. Empty SARVAM_API_KEY is a real,
+# documented state (apps/voice/consumers.py rejects new connections cleanly
+# with a "STT not configured" error rather than crashing), same "empty key =
+# handled, not fatal" posture as OPENAI_API_KEY above -- deliberately not
+# required-with-no-default like DJANGO_SECRET_KEY/JWT_SECRET, since a missing
+# key here degrades one feature, not the whole app.
+SARVAM_API_KEY = env("SARVAM_API_KEY", default="")
+SARVAM_WS_URL = env("SARVAM_WS_URL", default="wss://api.sarvam.ai/speech-to-text/ws")
+SARVAM_MODEL = env("SARVAM_MODEL", default="saaras:v3")
+SARVAM_SAMPLE_RATE = env.int("SARVAM_SAMPLE_RATE", default=16000)
+SARVAM_AUDIO_CODEC = env("SARVAM_AUDIO_CODEC", default="wav")
+
+# Defaults match the Node implementation's previously-hardcoded values exactly
+# (docs/ops/production-readiness-runbook.md has the full audit writeup of why
+# each of these exists) -- preserved, not re-guessed, during the migration.
+VOICE_WS_REQUIRE_AUTH = env.bool("VOICE_WS_REQUIRE_AUTH", default=True)
+VOICE_WS_MAX_CONNECTIONS = env.int("VOICE_WS_MAX_CONNECTIONS", default=200)
+VOICE_WS_IDLE_TIMEOUT_SECONDS = env.int("VOICE_WS_IDLE_TIMEOUT_SECONDS", default=60)
+VOICE_WS_MAX_SESSION_MINUTES = env.int("VOICE_WS_MAX_SESSION_MINUTES", default=15)
+VOICE_WS_MAX_AUDIO_BUFFER = env.int("VOICE_WS_MAX_AUDIO_BUFFER", default=200)
+VOICE_WS_MAX_RECONNECT_ATTEMPTS = env.int("VOICE_WS_MAX_RECONNECT_ATTEMPTS", default=3)
+VOICE_WS_RECONNECT_BACKOFF_MS = env.int("VOICE_WS_RECONNECT_BACKOFF_MS", default=300)
 
 # Structured logging (ROADMAP.md Phase 10, guidelines.md's Logging section). Every
 # log line is JSON with a "level" key -- both structlog.get_logger() calls (this

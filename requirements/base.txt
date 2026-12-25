@@ -51,3 +51,14 @@ drf-spectacular-sidecar==2025.7.1
 # actual import request), same pattern as boto3/openai elsewhere.
 pandas==2.3.3
 openpyxl==3.1.5
+# Sarvam STT WebSocket relay (apps/voice) -- the browser<->Django leg. Channels is
+# the standard, well-supported Django ASGI/WebSocket framework; no channel layer
+# (channels-redis) is configured since this feature has no cross-consumer
+# messaging need -- each voice session is one browser socket driving one
+# dedicated outbound Sarvam socket, fully self-contained in one consumer instance.
+channels==4.3.2
+# Async WebSocket *client* for the Django->Sarvam leg (apps/voice/sarvam_client.py).
+# Channels itself only handles inbound connections; talking out to Sarvam needs a
+# client library. Not aiohttp -- that would pull in a full async HTTP client stack
+# for a feature that only ever opens one outbound WebSocket.
+websockets==17.1

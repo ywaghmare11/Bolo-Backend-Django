@@ -7,3 +7,11 @@ pytest==8.4.2
 pytest-django==4.12.0
 factory_boy==3.3.3
 ruff==0.15.21
+# Runs the async def tests in apps/voice/tests/ against the Channels consumer --
+# the project's pytest setup had no async support at all before this.
+pytest-asyncio==1.4.0
+# Dev/test-only, NOT a production dependency (production's "voice" process runs
+# uvicorn, see requirements/prod.txt) -- channels.testing.WebsocketCommunicator
+# transitively imports channels.testing.live, which imports daphne.testing
+# even though these tests never actually use a live Daphne server.
+daphne==4.2.3

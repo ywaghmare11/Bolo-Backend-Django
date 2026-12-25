@@ -68,5 +68,19 @@ services:
     # on a restart at worst re-fires one tick early.
     command: celery -A config beat --loglevel=info --schedule /tmp/celerybeat-schedule
 
+  # Sarvam speech-to-text WebSocket relay (apps/voice) -- migrated off the
+  # legacy Node backend. Deliberately its own process/port, not folded into
+  # `web` above: `web` stays plain Gunicorn/WSGI serving REST, completely
+  # unaffected by this; a long-lived WebSocket session also doesn't mix well
+  # with Gunicorn's worker-recycling (max_requests) the way a normal short
+  # REST request does. Single instance by design -- see
+  # docs/ops/production-readiness-runbook.md for why the connection-limit
+  # accounting only works correctly as long as this isn't horizontally scaled.
+  voice:
+    <<: *app
+    command: uvicorn config.asgi:application --host 0.0.0.0 --port 8001
+    ports:
+      - "8001:8001"
+
 volumes:
   pgdata:

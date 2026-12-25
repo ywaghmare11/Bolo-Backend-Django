@@ -328,12 +328,13 @@ AI_DAILY_LIMIT_PER_TENANT = env.int("AI_DAILY_LIMIT_PER_TENANT", default=500)
 # Output token cap passed as max_tokens on every OpenAI call -- neither call site set
 # one before this, so a pathological response had no upper bound on its own cost.
 AI_MAX_OUTPUT_TOKENS = env.int("AI_MAX_OUTPUT_TOKENS", default=500)
-# Approximate USD cost per 1K tokens, input/output, for the estimated_cost_usd field
-# logged by ai_provider.py. Deliberately approximate -- good enough for trend/alerting,
-# OpenAI's own billing dashboard is the source of truth for actual invoicing. Extend
+# Approximate USD cost per 1M tokens (the unit OpenAI publishes its prices in),
+# input/output, for the estimated_cost_usd field logged by ai_provider.py.
+# Deliberately approximate -- good enough for trend/alerting, OpenAI's own
+# billing dashboard is the source of truth for actual invoicing. Extend
 # this table when a new model is introduced; an unlisted model logs cost as None
 # rather than raising, since a slightly-stale cost table shouldn't ever fail a request.
-AI_COST_PER_1K_TOKENS_USD = {
+AI_COST_PER_1M_TOKENS_USD = {
     "gpt-4o-mini": {"input": 0.15, "output": 0.60},
     "gpt-4o": {"input": 2.50, "output": 10.00},
 }

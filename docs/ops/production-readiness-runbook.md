@@ -32,10 +32,11 @@ Every call also logs one `ai_usage` structured-log line (`feature`, `model`,
 `tenant_id`, `user_id`, `latency_ms`, `prompt_tokens`, `completion_tokens`,
 `total_tokens`, `estimated_cost_usd`, `success`) — **never** the prompt text, the
 transcript, or the AI's raw response content. `estimated_cost_usd` comes from the
-hardcoded `AI_COST_PER_1K_TOKENS_USD` table in settings and is deliberately
-approximate; OpenAI's own billing dashboard is the source of truth for actual
-invoicing. Extend that table when a new model is introduced — an unlisted model
-logs cost as `null` rather than failing the request.
+hardcoded `AI_COST_PER_1M_TOKENS_USD` table in settings (USD per one million
+tokens, the unit OpenAI publishes) and is deliberately approximate;
+OpenAI's own billing dashboard is the source of truth for actual invoicing. Extend that table when a new model is introduced — an unlisted model
+logs cost as `null` rather than failing the request. Values logged before the
+2026-12-25 fix are 1,000 times too high; divide them by 1,000 when comparing.
 
 Task extraction (`ai_extract.py`) additionally dedup-caches identical repeat
 input for ~30s, so an accidental double-submit doesn't spend a second OpenAI

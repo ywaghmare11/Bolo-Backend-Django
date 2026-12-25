@@ -156,11 +156,23 @@ class TestChatCompletion:
 
 
 class TestEstimateCostUsd:
-    def test_known_model_computes_cost(self, settings):
-        settings.AI_COST_PER_1K_TOKENS_USD = {"gpt-4o-mini": {"input": 0.15, "output": 0.60}}
-        cost = ai_provider._estimate_cost_usd("gpt-4o-mini", prompt_tokens=1000, completion_tokens=1000)
-        assert cost == pytest.approx(0.75)
+    """Runs against the real AI_COST_PER_1M_TOKENS_USD table on purpose -- overriding
+    it here would hide a mismatch between the table's unit and the calculation's."""
 
-    def test_unknown_model_returns_none_rather_than_raising(self, settings):
-        settings.AI_COST_PER_1K_TOKENS_USD = {"gpt-4o-mini": {"input": 0.15, "output": 0.60}}
+    def test_known_model_prices_input_and_output_per_million_tokens(self):
+        assert ai_provider._estimate_cost_usd("gpt-4o-mini", 1_000_000, 0) == pytest.approx(0.15)
+        assert ai_provider._estimate_cost_usd("gpt-4o-mini", 0, 1_000_000) == pytest.approx(0.60)
+        assert ai_provider._estimate_cost_usd("gpt-4o-mini", 1000, 1000) == pytest.approx(0.00075)
+
+    def test_realistic_small_request(self):
+        # 450 * $0.15/1M + 60 * $0.60/1M
+        cost = ai_provider._estimate_cost_usd("gpt-4o-mini", prompt_tokens=450, completion_tokens=60)
+        assert cost == pytest.approx(0.0001035, rel=1e-9)
+
+    def test_very_small_cost_is_not_rounded_to_zero(self):
+        # abs=0 -- approx's default absolute tolerance (1e-12) is not what is under test.
+        cost = ai_provider._estimate_cost_usd("gpt-4o-mini", prompt_tokens=1, completion_tokens=0)
+        assert cost == pytest.approx(0.00000015, rel=1e-9, abs=0)
+
+    def test_unknown_model_returns_none_rather_than_raising(self):
         assert ai_provider._estimate_cost_usd("some-future-model", 100, 100) is None

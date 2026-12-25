@@ -5,6 +5,10 @@
 
 ---
 
+## 2026-12-25
+
+- `[BE]` **Fix: AI cost estimates were 1,000 times too high** (Milestone 0, branch `chore/milestone-0-baseline`). The price table holds OpenAI's per-1M-token prices, but `_estimate_cost_usd()` divided token counts by 1,000. The setting is renamed to `AI_COST_PER_1M_TOKENS_USD` (prices unchanged), the calculation divides by 1,000,000, and rounding goes from 6 to 10 decimals so very small calls no longer log as zero. The old test asserted the wrong result; it is corrected and now runs against the real price table, with new cases for a realistic small request and a one-token call (+2 tests, 475 total). Only the logged `estimated_cost_usd` changes: budgets count calls, not dollars. `estimated_cost_usd` values logged before this fix should be divided by 1,000.
+
 ## 2026-09-06 (2)
 
 - `[BE]` `[INFRA]` **`ROADMAP.md` Phase 17 — migrate the Sarvam STT WebSocket relay off the legacy Node backend, into Django.** No branch yet — implemented in the working tree only, per explicit instruction not to commit/push until reviewed. Django's first WebSocket/ASGI feature; everything else here is WSGI/REST. Final shape: `React ⇄ Django ⇄ Sarvam`, no Node involved at all (was `React ⇄ Node ⇄ Sarvam`, Node otherwise superseded by this repo since inception but this one relay was never ported).

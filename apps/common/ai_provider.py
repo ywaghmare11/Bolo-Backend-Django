@@ -84,10 +84,13 @@ def make_dedup_cache_key(feature: str, tenant_id, user_id, *content_parts) -> st
 
 
 def _estimate_cost_usd(model: str, prompt_tokens: int, completion_tokens: int):
-    rates = settings.AI_COST_PER_1K_TOKENS_USD.get(model)
+    rates = settings.AI_COST_PER_1M_TOKENS_USD.get(model)
     if not rates:
         return None
-    return round((prompt_tokens / 1000) * rates["input"] + (completion_tokens / 1000) * rates["output"], 6)
+    cost = (prompt_tokens * rates["input"] + completion_tokens * rates["output"]) / 1_000_000
+    # 10 decimals, not 6 -- a single gpt-4o-mini input token costs $0.00000015, which
+    # coarser rounding would log as zero.
+    return round(cost, 10)
 
 
 def chat_completion(

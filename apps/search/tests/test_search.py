@@ -1,3 +1,4 @@
+import httpx
 import pytest
 from rest_framework.test import APIClient
 
@@ -296,6 +297,22 @@ class TestAiUnavailableFallback:
         assert resp.data["interpretedQuery"] is None
         assert resp.data["entityScope"] == "both"
         assert len(resp.data["data"]) == 1
+
+    def test_real_sdk_timeout_returns_200_with_keyword_results(
+        self, tenant, alice, bob, settings, openai_transport,
+    ):
+        settings.OPENAI_API_KEY = "sk-fake-for-test"
+
+        def _timeout(request):
+            raise httpx.ReadTimeout("simulated", request=request)
+
+        requests, _ = openai_transport(_timeout)
+        match = TaskFactory(title="Submit NAAC report", assigner=alice, assignee=bob)
+        TaskFactory(title="Book the auditorium", assigner=alice, assignee=bob)
+        resp = _authed_client(alice, tenant.id).get("/api/v1/search/tasks/?q=NAAC")
+        assert resp.status_code == 200
+        assert [row["id"] for row in resp.data["data"]] == [str(match.id)]
+        assert len(requests) == 1
 
     def test_ai_call_raising_falls_back_without_erroring(self, tenant, alice, bob, settings, monkeypatch):
         settings.OPENAI_API_KEY = "sk-fake-for-test"

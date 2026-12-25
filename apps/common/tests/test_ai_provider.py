@@ -1,6 +1,11 @@
 import json
+import socket
+import time
 
+import httpx
+import openai
 import pytest
+from structlog.testing import capture_logs
 
 from apps.common import ai_provider
 from apps.common.exceptions import AppError
@@ -55,7 +60,7 @@ class _FakeOpenAI:
         self._calls = calls
         self._response_body = response_body
 
-    def __call__(self, api_key=None):
+    def __call__(self, api_key=None, max_retries=None):
         return type("Client", (), {"chat": _FakeChat(self._calls, self._response_body)})()
 
 
@@ -153,6 +158,83 @@ class TestChatCompletion:
             system_prompt="sys", user_content="hello", timeout=8,
         )
         assert len(calls) == 2
+
+
+def _call_provider(timeout=8):
+    return ai_provider.chat_completion(
+        feature="test_feature", tenant_id="tenant-1", user_id="user-1", model="gpt-4o-mini",
+        system_prompt="sys", user_content="private text", timeout=timeout,
+    )
+
+
+def _raise_read_timeout(request):
+    raise httpx.ReadTimeout("simulated", request=request)
+
+
+class TestTimeoutAndRetryBehaviour:
+    """Real OpenAI SDK, fake network (openai_transport in conftest.py)."""
+
+    @pytest.fixture(autouse=True)
+    def _api_key(self, settings):
+        settings.OPENAI_API_KEY = "sk-fake-for-test"
+
+    def test_timeout_makes_exactly_one_attempt(self, openai_transport):
+        requests, sleeps = openai_transport(_raise_read_timeout)
+        with pytest.raises(openai.APITimeoutError):
+            _call_provider()
+        assert len(requests) == 1
+        assert sleeps == []
+
+    def test_http_500_makes_exactly_one_attempt(self, openai_transport):
+        requests, sleeps = openai_transport(lambda request: httpx.Response(500, json={}))
+        with pytest.raises(openai.InternalServerError):
+            _call_provider()
+        assert len(requests) == 1
+        assert sleeps == []
+
+    def test_http_429_with_retry_after_neither_waits_nor_retries(self, openai_transport):
+        requests, sleeps = openai_transport(
+            lambda request: httpx.Response(429, headers={"retry-after": "60"}, json={})
+        )
+        with pytest.raises(openai.RateLimitError):
+            _call_provider()
+        assert len(requests) == 1
+        assert sleeps == []
+
+    def test_timeout_values_reach_the_http_layer(self, openai_transport):
+        """Reads the values off the outgoing request, and proves a successful response
+        still parses through the real SDK."""
+        requests, _ = openai_transport(lambda request: httpx.Response(200, json={
+            "id": "x", "object": "chat.completion", "created": 0, "model": "gpt-4o-mini",
+            "choices": [{
+                "index": 0, "finish_reason": "stop",
+                "message": {"role": "assistant", "content": '{"result": "ok"}'},
+            }],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+        }))
+        assert _call_provider(timeout=8) == {"result": "ok"}
+        assert requests[0].extensions["timeout"] == {"connect": 2, "write": 2, "pool": 2, "read": 8}
+
+    def test_unresponsive_server_is_abandoned_after_one_read_timeout(self, monkeypatch):
+        """A real local socket that accepts the connection and never answers."""
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            monkeypatch.setenv("OPENAI_BASE_URL", f"http://127.0.0.1:{server.getsockname()[1]}/v1")
+            started = time.monotonic()
+            with pytest.raises(openai.APITimeoutError):
+                _call_provider(timeout=0.3)
+            elapsed = time.monotonic() - started
+        # With the SDK's default retries this takes at least 2.0s (3 x 0.3s plus waits).
+        assert 0.3 <= elapsed < 1.9
+
+    def test_failed_request_logs_one_usage_line_with_success_false(self, openai_transport):
+        openai_transport(_raise_read_timeout)
+        with capture_logs() as cap, pytest.raises(openai.APITimeoutError):
+            _call_provider()
+        usage = [entry for entry in cap if entry["event"] == "ai_usage"]
+        assert len(usage) == 1
+        assert usage[0]["success"] is False
+        assert usage[0]["estimated_cost_usd"] is None
+        assert "private text" not in str(usage[0])
 
 
 class TestEstimateCostUsd:

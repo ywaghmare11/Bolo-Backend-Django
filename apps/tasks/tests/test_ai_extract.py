@@ -1,3 +1,4 @@
+import httpx
 import pytest
 from rest_framework.test import APIClient
 
@@ -82,6 +83,22 @@ class TestTaskExtractAiUnavailableFallback:
         assert resp.data["data"] == {
             "title": None, "assigneeHint": None, "dueDate": None, "priority": None,
         }
+
+    def test_real_sdk_timeout_returns_200_with_empty_fields(self, tenant, alice, settings, openai_transport):
+        settings.OPENAI_API_KEY = "sk-fake-for-test"
+
+        def _timeout(request):
+            raise httpx.ReadTimeout("simulated", request=request)
+
+        requests, _ = openai_transport(_timeout)
+        resp = _authed_client(alice, tenant.id).post(
+            "/api/v1/tasks/extract/", {"text": "ask Bob to submit the report by Friday"}, format="json",
+        )
+        assert resp.status_code == 200
+        assert resp.data["data"] == {
+            "title": None, "assigneeHint": None, "dueDate": None, "priority": None,
+        }
+        assert len(requests) == 1
 
     def test_ai_call_raising_falls_back_without_erroring(self, tenant, alice, settings, monkeypatch):
         settings.OPENAI_API_KEY = "sk-fake-for-test"

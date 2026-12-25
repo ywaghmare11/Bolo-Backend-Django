@@ -34,6 +34,9 @@ logger = structlog.get_logger("bolo")
 
 BUDGET_TTL_SECONDS = 60 * 60 * 24  # 24h -- resets the daily counters
 
+# Applied to the connect, write and pool phases; the read phase uses the caller's timeout.
+CONNECT_TIMEOUT_SECONDS = 2
+
 
 def _budget_key(scope: str, *parts) -> str:
     today = time.strftime("%Y-%m-%d")
@@ -107,16 +110,22 @@ def chat_completion(
 ) -> dict:
     """Returns the parsed JSON response body. Raises on any failure (network error,
     timeout, non-JSON content) -- callers keep their own except/fallback around this
-    call exactly as before; this function does not swallow or degrade anything itself."""
+    call exactly as before; this function does not swallow or degrade anything itself.
+
+    `timeout` is the read timeout: the longest wait between received data, NOT a total
+    request deadline. A server that keeps sending data slowly can run past it."""
     if dedup_cache_key:
         cached = cache.get(dedup_cache_key)
         if cached is not None:
             logger.info("ai_usage", feature=feature, model=model, cache_hit=True, success=True)
             return cached
 
-    from openai import OpenAI
+    from openai import OpenAI, Timeout
 
-    client = OpenAI(api_key=settings.OPENAI_API_KEY)
+    # The SDK retries twice by default and sleeps for up to 60s on a Retry-After header,
+    # which can outlast Gunicorn's worker timeout -- the worker is then killed before the
+    # caller's fallback can run. Every caller has a fallback, so fail fast instead.
+    client = OpenAI(api_key=settings.OPENAI_API_KEY, max_retries=0)
     started = time.monotonic()
     success = False
     prompt_tokens = completion_tokens = total_tokens = None
@@ -128,7 +137,12 @@ def chat_completion(
                 {"role": "user", "content": user_content},
             ],
             response_format={"type": "json_object"},
-            timeout=timeout,
+            timeout=Timeout(
+                connect=CONNECT_TIMEOUT_SECONDS,
+                read=timeout,
+                write=CONNECT_TIMEOUT_SECONDS,
+                pool=CONNECT_TIMEOUT_SECONDS,
+            ),
             max_tokens=settings.AI_MAX_OUTPUT_TOKENS,
         )
         usage = getattr(response, "usage", None)

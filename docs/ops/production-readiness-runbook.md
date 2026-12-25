@@ -44,6 +44,31 @@ call. Search classification already had its own 300s result cache before this
 audit (keyed by query+source+user+tenant) and keeps using that instead of a
 second, redundant caching layer.
 
+### Timeouts and retries
+
+| Setting | Value | Meaning |
+|---|---|---|
+| Retries | 0 | Exactly one attempt per call |
+| Connect, write, pool | 2s each | `CONNECT_TIMEOUT_SECONDS` in `ai_provider.py` |
+| Read | 8s | `AI_TIMEOUT_SECONDS` in `ai_extract.py` and `ai_classify.py` |
+
+**Why retries are disabled.** The OpenAI SDK retries twice by default and waits up to
+60s when a response carries `Retry-After`. An unresponsive OpenAI could hold a request
+for about 25s, and a rate limit for over 120s. Past Gunicorn's 30s limit the worker is
+killed, so the fallback never runs and the client gets an error. Even one retry would
+still obey a 60s `Retry-After`.
+
+**Fallback on any OpenAI failure.** Task extraction returns `200` with every field
+`null`. Search returns `200` with plain keyword results, and that keyword-only result
+stays in the search cache for up to 300s. Brief OpenAI problems that a retry used to
+hide now reach the fallback; watch `ai_usage` lines with `success=false`.
+
+**The read timeout is not a total deadline.** It limits the wait between pieces of
+received data, so a server that keeps sending slowly can keep a request alive past 8s.
+Each phase also has its own limit, and slow DNS or several unreachable addresses can add
+time. Nothing in the app enforces a hard total; Gunicorn's 30s worker timeout is the
+final stop.
+
 ## Disaster recovery
 
 **Current state, honestly**: `docs/ops/aws-deploy-from-scratch.md` provisions RDS

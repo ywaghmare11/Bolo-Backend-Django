@@ -3,6 +3,13 @@
 **Region:** ap-south-1 (Mumbai) for everything.
 **Goal:** Get staging live before OpenShift sandbox expires (~Jul 26).
 
+> **2026-09 note:** this doc's `SARVAM_API_KEY` references below describe the
+> legacy Node `bolo-backend`'s own secrets, from before the Sarvam STT
+> WebSocket relay was migrated to Django (`apps/voice`, see
+> `docs/ops/production-readiness-runbook.md`). Left as historical record, not
+> corrected in place — but if provisioning Node's staging secrets fresh today,
+> `SARVAM_API_KEY` is no longer one Node itself needs.
+
 ---
 
 ## Before you start — collect these first

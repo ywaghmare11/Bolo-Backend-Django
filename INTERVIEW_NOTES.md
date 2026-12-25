@@ -555,3 +555,131 @@ follow-up.
 around it is the interesting part: latent for a month, a second hidden instance, found by an
 unrelated feature's test rather than a bug report, and a proper root-cause fix that's different from
 the proximate fix.
+
+---
+
+## Phase 16 — Production-readiness audit (added 2026-09-05/06)
+
+**What I built:** a staff/principal-level audit across all three repos in this system — this
+Django backend, the `bolo-web` React frontend, and the legacy Node backend that predates this
+project — covering 13 areas end to end (security, API quality, database, Redis/Celery, AI cost,
+performance, observability, resilience, testing, deployment, frontend, maintainability), then
+fixed the real gaps it found instead of a rewrite.
+
+**Q: How do you approach a "review the whole app for production readiness" request without it
+turning into a fishing expedition?** Audit first, fix second, and be honest in the write-up about
+what was already good. I read the actual code — settings files, the auth flow, the Celery config,
+the AI call sites — before touching anything, and the headline finding was that this app was
+already close to production-grade: JWT rotation with reuse detection, tenant-scoped repository
+queries, a `django_assert_num_queries` regression test already locking in the N+1 fix, structured
+JSON logging, a non-root Docker image, real CI. The value of the audit wasn't finding that
+everything was broken — it was finding the *specific*, real gaps in an already-solid system, and
+not touching the parts that already worked.
+
+**Q: What was the single highest-value fix?** Not something in this repo at all — the legacy Node
+backend's Sarvam voice-transcription WebSocket proxy had zero authentication, zero origin
+validation, and zero connection limits. It was internet-reachable and it was a live relay to a paid
+external API. Anyone who could reach that URL could hold open unlimited sessions for free. That's a
+real financial/abuse exposure, not a theoretical one, and it was outside the two repos I was
+originally asked to look at — worth surfacing loudly rather than staying narrowly scoped to the
+literal ask.
+
+**Q: How did you handle fixing a security hole on a path with live production traffic, versus one
+that doesn't exist yet?** Differently, on purpose. The Node fix was a retrofit onto a socket
+already serving real users, so it shipped behind a three-state mode (`off`/`shadow`/`enforce`)
+defaulting to `shadow` — log every connection that *would* be rejected, without actually rejecting
+anything, so I could confirm the cookie-forwarding and origin assumptions held against the real
+nginx topology before anything started closing real connections. `enforce` is a one-line env flip
+once that observation window comes back clean. Contrast that with Phase 17 below, where the
+*same class* of auth code went into a brand-new Django path with no live traffic yet — there,
+enforced-from-day-one was the right default, because there was no existing behavior to protect
+compatibility with.
+
+**Q: Give an example of a real bug this surfaced, not just a "should add X" recommendation.** The
+frontend's "Assigned to Me" list had `const [page] = useState(1)` — a piece of state with no setter
+anywhere in the file. It only ever fetched page one of a paginated endpoint, silently, forever. A
+user with more than one page of assigned tasks never saw — or filtered — anything past the first
+twenty. That's not a hypothetical production-readiness checkbox, it's a real correctness bug a code
+review should have caught, found by actually reading the component instead of assuming pagination
+worked because the API supported it.
+
+**Q: How do you decide what *not* to fix?** By asking whether the fix would be proportionate. I
+didn't add a CSRF double-submit-token scheme, even though the audit explicitly covers CSRF —
+`SameSite=Lax` cookies plus a strict, no-wildcard CORS allow-list is a legitimate, widely-used
+posture for a cookie-authenticated SPA, and bolting on token infrastructure on top of that would
+have been solving a problem this app's actual shape doesn't have. Same reasoning kept me from
+adding a Redis channel layer or extra infrastructure anywhere the audit didn't show a genuine need
+— "production-ready" means proportionate to real risk, not maximal.
+
+---
+
+## Phase 17 — Migrate the Sarvam STT WebSocket relay off Node, into Django (added 2026-09-06)
+
+**What I built:** moved the live speech-to-text relay entirely out of the legacy Node backend and
+into this Django app — `React ⇄ Django ⇄ Sarvam`, with no Node in the voice path at all. This is
+Django's first WebSocket feature; every other endpoint in this repo is plain WSGI/REST.
+
+**Q: Why was this ever in Node in the first place, and why hadn't it been migrated already?**
+Because it's a fundamentally different kind of service than everything else this Django rewrite
+replaced. The rest of the migration was porting a REST API contract — Django Channels' whole
+purpose is a persistent, bidirectional streaming connection, which doesn't fit "REST API only, no
+server-rendered templates" (this project's own stated scope from day one). It's also genuinely
+low-business-logic plumbing — forward audio one way, forward transcript text the other, reconnect
+on failure — so there was little incentive to touch it versus the Task/Evidence/Broadcast domain
+logic that actually benefited from a rewrite. It stayed on Node by omission, not decision, until
+Phase 16's audit found it was also insecure — that's what actually forced the question.
+
+**Q: Walk through the architecture decision — why Channels, and what did you deliberately leave
+out?** Channels is the standard, well-supported way to do WebSockets in Django, so that wasn't a
+hard call. The harder call was the channel layer — Channels' mechanism for one consumer to message
+another, normally backed by Redis. I didn't add one. A channel layer exists for cross-consumer
+communication (broadcasting to a group of sockets), and this feature has no such need: each voice
+session is exactly one browser socket driving exactly one dedicated outbound socket to Sarvam,
+fully self-contained inside one consumer instance for its whole lifetime. Adding Redis-backed
+infrastructure with nothing to actually route through it would have been exactly the kind of
+unnecessary complexity a "keep it simple" instruction is meant to catch.
+
+**Q: How did you make sure the frontend didn't need to change?** By treating the wire protocol as
+a contract to preserve, not just the backend implementation. I read the actual React hook
+(`useVoice.ts`) before writing a line of Django code — the exact WebSocket path (`/ws`), the exact
+message shapes going both directions (`{"action":"flush"}` from the browser, `{"type":"transcript",
+...}` back), and the fact that the hook derives its WebSocket origin from the *same* origin as the
+REST API, not a hardcoded Node URL. That last detail is what made the whole migration a routing
+change instead of a frontend rewrite: as long as Django answers the same path with the same
+message shapes at that same origin, the browser has no way to know the backend changed at all.
+Zero functional frontend edits were needed — I verified that, rather than assumed it, with the full
+existing frontend build/type-check passing unchanged.
+
+**Q: What's the one thing you couldn't fully verify, and how did you compensate?** The real Sarvam
+API itself — I don't have a billable API key to test against safely, so every test mocks the
+Sarvam connection. To close that gap as much as I could without spending real money, I ran an
+actual `uvicorn` process (not the Django test client, not Channels' test harness) and connected a
+genuine `websockets` client to it over a real socket, confirming the auth-rejection, origin-
+rejection, and missing-configuration paths all behave correctly outside of mocked test conditions.
+That's the strongest verification available without a live Sarvam session, and I said so plainly
+rather than implying full end-to-end coverage.
+
+**Q: You found a real bug while writing the tests for this — what was it?** Two, actually, both in
+my own test infrastructure rather than the app. First: a Channels consumer test using
+`@pytest.mark.django_db` alone kept saying a freshly-created test user didn't exist, because the
+consumer's auth check does its database lookup inside `sync_to_async`, which runs in a *different
+thread* than the one holding the test's transaction — that thread can't see uncommitted fixture
+data. The fix is `@pytest.mark.django_db(transaction=True)`, which actually commits fixture data so
+other threads/connections can see it. Second: my fake Sarvam connection test double treated "no
+messages queued yet" the same as "connection closed" — both raised `StopAsyncIteration`
+immediately — which meant a *successful* reconnect looked identical to an *instant* fresh drop, and
+cascaded into a runaway reconnect loop inside the test itself. The fix made the fake block on a
+queue until an explicit drop was simulated, the same distinction a real open-but-idle connection
+actually has. Neither was a production bug, but both would have made the test suite quietly
+useless — a false "it works" from tests that weren't actually exercising the scenario they claimed
+to.
+
+**Q: What's still not done, and why didn't you just do it?** Two infrastructure pieces, both
+flagged rather than faked: there's no staging Docker Compose file for this new Django `voice`
+service yet (staging today doesn't even deploy Django's REST API — it still only runs Node), and
+the AWS ECS/ALB reference runbook never had a WebSocket routing story to begin with. I documented
+what both would need — a second ECS service, an ALB path rule for `/ws*`, a much longer idle
+timeout than the ALB default, since WebSocket connections are long-lived — as a design in the
+deployment doc, rather than pretending to provision real AWS infrastructure I have no access to
+from here. Being clear about "this is designed, not deployed" matters more than a report that reads
+as more finished than it actually is.

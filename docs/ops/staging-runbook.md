@@ -4,6 +4,14 @@
 > Goal: anyone can replicate the full setup on a fresh AWS account using only this file.
 > Region: **ap-south-1 (Mumbai)** for everything, no exceptions.
 
+> **2026-09 note:** this log's `/ws` and `SARVAM_API_KEY` entries describe the
+> legacy Node `bolo-backend`'s Sarvam STT WebSocket relay, since migrated to
+> Django (`apps/voice`) — see `docs/ops/production-readiness-runbook.md`. Left
+> as historical record (the incidents/fixes logged below genuinely happened to
+> that system at the time), not corrected in place. Node no longer needs
+> `SARVAM_API_KEY`, and `/ws` now needs to route to Django's new "voice"
+> process rather than `bolo-backend:3000`.
+
 ---
 
 ## Backend Handoff Checklist — status as of 2026-07-18

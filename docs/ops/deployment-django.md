@@ -16,18 +16,31 @@ credential chain (IAM role) for S3/SES, no access keys.
 
 ## 1. What actually runs
 
-The same image runs as **four process types**, differing only by the command:
+The same image runs as **five process types**, differing only by the command:
 
 | Process | Command | What it does | Scales on |
 |---|---|---|---|
 | **web** | `gunicorn config.wsgi:application` | Serves HTTP (the API, `/admin/`, `/api/v1/docs/`) | request volume |
 | **worker** | `celery -A config worker` | Runs background jobs: notification fan-out, audit-log writes, AI calls | queue depth |
 | **beat** | `celery -A config beat` | Fires scheduled jobs (due-date sweep, sticky-note retention, AI-nudge sweeps) | never — exactly **one** replica |
+| **voice** | `uvicorn config.asgi:application` | Sarvam speech-to-text WebSocket relay (`apps/voice`) — migrated off the legacy Node backend, 2026-09 | never — see "Voice WebSocket service" note below |
 | **migrate** | `python manage.py migrate` | One-off, run once per release *before* web/worker roll | n/a |
 
 Why split them: a slow email fan-out must never block an HTTP response, the
-schedulers must be singletons, and each type scales on a different signal. One
-image, four ECS services (well, three services + one-off task).
+schedulers must be singletons, each type scales on a different signal, and a
+long-lived WebSocket session doesn't mix well with `web`'s Gunicorn worker-
+recycling (`max_requests`) the way a normal short REST request does. One
+image, five ECS services (well, four services + one-off task).
+
+**Voice WebSocket service, 2026-09 migration**: `voice` is deliberately a
+single, non-horizontally-scaled instance — its connection-count limit
+(`VOICE_WS_MAX_CONNECTIONS`) is an in-process counter, accurate only as long as
+there's exactly one replica (see `docs/ops/production-readiness-runbook.md`
+for the full writeup and what would need to change to scale it out). It needs
+an ALB/nginx route for `/ws*` with WebSocket upgrade support and a long idle
+timeout (well past the ALB's 60s default) — **this is new, not yet wired into
+the ALB/ECS setup described later in this doc**, which predates the migration
+and only stands up `web`/`worker`/`beat`.
 
 ---
 

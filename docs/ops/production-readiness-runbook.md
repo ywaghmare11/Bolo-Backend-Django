@@ -21,10 +21,19 @@ each other:
 | Daily budget | `AI_DAILY_LIMIT_PER_USER` / `AI_DAILY_LIMIT_PER_TENANT` env vars, enforced via Redis counters in `ai_provider.check_ai_budget` | Sustained abuse the per-minute throttle doesn't catch (many requests spread across a day) |
 | Output token cap | `AI_MAX_OUTPUT_TOKENS` env var, passed as `max_tokens` on every call | A single pathological response ballooning cost |
 
-A client that exceeds either budget gets `429 {"code": "AI_BUDGET_EXCEEDED"}` —
-this is a real rate-limit response, not a silently-degraded fallback (the
-AI-unavailable null-response fallback and the budget guard are deliberately
-separate code paths so one can never mask the other). To raise a limit, change
+No OpenAI call is made once either budget is exceeded. What the client sees depends
+on the feature:
+
+- **Task extraction** returns `429 {"code": "AI_BUDGET_EXCEEDED"}`.
+- **Search** returns `200` with plain keyword results and logs
+  `search_classify_budget_exhausted` (`tenant_id`, `user_id`; never the query). This
+  fallback is not cached, so AI resumes as soon as the budget allows. An AI
+  interpretation cached earlier is still used, because the cache is read first.
+  Plain keyword matching does not understand person names or filters such as "high
+  priority". Any other error from the budget check, such as Redis being down, still
+  surfaces as an error.
+
+To raise a limit, change
 the corresponding env var and redeploy — there's no admin UI for this today,
 matching this project's general "config via env, not a settings screen" pattern.
 
@@ -133,7 +142,8 @@ CloudWatch Logs metric filter over a structured log line this app already emits.
 
 ## Troubleshooting quick-reference
 
-- **`429 AI_BUDGET_EXCEEDED`**: the caller's tenant or user hit
+- **`429 AI_BUDGET_EXCEEDED` on `/tasks/extract`, or `search_classify_budget_exhausted`
+  in the logs** (search itself returns `200`): the caller's tenant or user hit
   `AI_DAILY_LIMIT_PER_TENANT`/`AI_DAILY_LIMIT_PER_USER` for the day. Check the
   `ai_usage` logs for that tenant/user to see whether it's legitimate heavy use
   (raise the limit) or something spinning in a retry loop (fix the caller).

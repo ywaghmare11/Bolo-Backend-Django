@@ -12,10 +12,10 @@ apps/search/ai_classify.py) -- both used to hand-roll their own `OpenAI()` clien
 
 Two entry points, deliberately separate:
   - check_ai_budget() raises AppError(429) and must be called by the caller *before*
-    its own try/except-AI-unavailable-fallback block. If it were folded into
-    chat_completion() and caught by that same fallback, a budget rejection would be
-    silently swallowed into a "successful" null response instead of surfacing the 429
-    that's supposed to make an abusive client back off.
+    its own try/except-AI-unavailable-fallback block, so each feature decides what an
+    exhausted budget means. Task extraction lets the 429 reach the client (it has
+    nothing to offer without AI). Search catches that one error code and continues
+    with keyword matching, which costs no AI.
   - chat_completion() is the actual OpenAI call, meant to sit *inside* the caller's
     existing try/except -- network errors, timeouts, and malformed JSON still degrade
     to that feature's documented fallback exactly as before.

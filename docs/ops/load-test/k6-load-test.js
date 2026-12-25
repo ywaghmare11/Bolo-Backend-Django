@@ -118,8 +118,9 @@ error rate, requests/sec):
   during the run -- confirms whether background work (notifications, sweeps) is
   keeping up under the same load.
 - AI cost/latency: the ai_usage log line's volume, latency_ms, and
-  estimated_cost_usd for the run's duration -- and confirm the AI_BUDGET_EXCEEDED
-  429s actually start appearing once AI_DAILY_LIMIT_PER_USER/TENANT is crossed,
+  estimated_cost_usd for the run's duration -- and confirm that once
+  AI_DAILY_LIMIT_PER_USER/TENANT is crossed, /tasks/extract returns
+  AI_BUDGET_EXCEEDED 429s and search logs search_classify_budget_exhausted,
   as a live check that the guardrail from apps/common/ai_provider.py works under
   real concurrent load, not just in a unit test.
 */

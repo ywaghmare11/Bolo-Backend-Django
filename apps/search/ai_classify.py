@@ -20,6 +20,7 @@ from django.db.models import Q
 
 from apps.common import ai_provider
 from apps.common.enums import Priority, TaskStatus
+from apps.common.exceptions import AppError
 from apps.labels.models import ProjectLabel
 from apps.tasks.models import Task
 from apps.tenants.models import TenantMembership
@@ -278,10 +279,19 @@ def classify_search_query(query: str, source: str, tenant_id, user_id, user) -> 
 
     raw = None
     if settings.OPENAI_API_KEY:
-        # Outside the try/except below on purpose -- AppError(429) must reach the
-        # client as a real rate-limit response, not be caught by the AI-unavailable
-        # fallback and silently turned into a "successful" keyword-only response.
-        ai_provider.check_ai_budget(tenant_id, user_id, "search_classify")
+        # Keyword search costs no AI, so an exhausted budget only turns off the AI layer.
+        # Kept apart from the fallback below: only this exact code degrades (a Redis or
+        # other error must still surface), and the result is not cached, so AI resumes as
+        # soon as the budget allows.
+        try:
+            ai_provider.check_ai_budget(tenant_id, user_id, "search_classify")
+        except AppError as exc:
+            if exc.code != "AI_BUDGET_EXCEEDED":
+                raise
+            logger.warning(
+                "search_classify_budget_exhausted", tenant_id=str(tenant_id), user_id=str(user_id),
+            )
+            return _default_classification(query)
         try:
             label_names = _visible_label_names(user, tenant_id)
             raw = call_openai_classify(query, source, roster, label_names, tenant_id, user_id)

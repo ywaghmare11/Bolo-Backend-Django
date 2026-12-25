@@ -1,9 +1,16 @@
+import json
+
 import httpx
 import pytest
+from django.core.cache import cache
+from django_redis.exceptions import ConnectionInterrupted
 from rest_framework.test import APIClient
+from structlog.testing import capture_logs
 
 from apps.auth.tokens import issue_access_token
+from apps.common import ai_provider
 from apps.common.enums import Priority, TaskStatus
+from apps.common.exceptions import AppError
 from apps.labels.models import ProjectLabel
 from apps.search import ai_classify
 from apps.sticky_notes.models import StickyNote
@@ -384,27 +391,157 @@ class TestAiUnavailableFallback:
         assert resp.data["interpretedQuery"] == "report"
 
 
+def _ai_reply(**overrides):
+    """A successful OpenAI response, for the openai_transport fixture."""
+    content = {
+        "resolvedKeywords": ["NAAC"], "resolvedAssigneeName": None, "entityScope": "both",
+        "filters": {"status": None, "priority": None, "due": None},
+        "detectedLanguage": "en", "interpretedQuery": "NAAC corrected",
+    } | overrides
+    return httpx.Response(200, json={
+        "id": "x", "object": "chat.completion", "created": 0, "model": "gpt-4o-mini",
+        "choices": [{
+            "index": 0, "finish_reason": "stop",
+            "message": {"role": "assistant", "content": json.dumps(content)},
+        }],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+    })
+
+
 @pytest.mark.django_db
-class TestSearchAiBudgetGuard:
-    def test_daily_per_user_budget_exceeded_returns_429(self, tenant, alice, settings, monkeypatch):
+class TestSearchAiBudgetExhausted:
+    TASKS = "/api/v1/search/tasks/"
+    STICKIES = "/api/v1/search/stickies/"
+
+    @pytest.fixture(autouse=True)
+    def _setup(self, settings, openai_transport):
         settings.OPENAI_API_KEY = "sk-fake-for-test"
-        settings.AI_DAILY_LIMIT_PER_USER = 1
-        monkeypatch.setattr(
-            ai_classify, "call_openai_classify",
-            lambda *a, **k: {
-                "resolvedKeywords": ["x"], "resolvedAssigneeName": None, "entityScope": "both",
-                "filters": {"status": None, "priority": None, "due": None},
-                "detectedLanguage": "en", "interpretedQuery": None,
-            },
-        )
+        settings.AI_DAILY_LIMIT_PER_USER = 1000
+        settings.AI_DAILY_LIMIT_PER_TENANT = 1000
+        self.ai_requests, _ = openai_transport(lambda request: _ai_reply())
+
+    def test_user_budget_exhausted_returns_keyword_results(self, tenant, alice, bob, settings):
+        settings.AI_DAILY_LIMIT_PER_USER = 0
+        match = TaskFactory(title="Submit NAAC report", assigner=alice, assignee=bob)
+        TaskFactory(title="Book the auditorium", assigner=alice, assignee=bob)
+        resp = _authed_client(alice, tenant.id).get(self.TASKS, {"q": "naac"})
+        assert resp.status_code == 200
+        assert [row["id"] for row in resp.data["data"]] == [str(match.id)]
+        assert resp.data["interpretedQuery"] is None
+        assert self.ai_requests == []
+
+    def test_tenant_budget_used_up_by_a_colleague_returns_keyword_results(
+        self, tenant, alice, bob, settings,
+    ):
+        settings.AI_DAILY_LIMIT_PER_TENANT = 1
+        match = TaskFactory(title="Submit NAAC report", assigner=alice, assignee=bob)
+        _authed_client(bob, tenant.id).get(self.TASKS, {"q": "something else"})
+        assert len(self.ai_requests) == 1
+
+        resp = _authed_client(alice, tenant.id).get(self.TASKS, {"q": "naac"})
+        assert resp.status_code == 200
+        assert [row["id"] for row in resp.data["data"]] == [str(match.id)]
+        assert len(self.ai_requests) == 1
+
+    def test_stickies_endpoint_returns_keyword_results(self, tenant, alice, settings):
+        settings.AI_DAILY_LIMIT_PER_USER = 0
+        match = StickyNote.objects.create(user=alice, text="Prepare NAAC agenda")
+        StickyNote.objects.create(user=alice, text="Buy milk")
+        resp = _authed_client(alice, tenant.id).get(self.STICKIES, {"q": "naac"})
+        assert resp.status_code == 200
+        assert [row["id"] for row in resp.data["data"]] == [str(match.id)]
+        assert self.ai_requests == []
+
+    def test_fallback_is_not_cached_and_ai_resumes_when_budget_allows(self, tenant, alice, settings):
+        settings.AI_DAILY_LIMIT_PER_USER = 0
         client = _authed_client(alice, tenant.id)
+        assert client.get(self.TASKS, {"q": "naac"}).data["interpretedQuery"] is None
+        assert cache.get(ai_classify._cache_key("naac", "typed", alice.id, tenant.id)) is None
 
-        ok = client.get("/api/v1/search/tasks/?q=first+query")
-        assert ok.status_code == 200
+        settings.AI_DAILY_LIMIT_PER_USER = 1000
+        assert client.get(self.TASKS, {"q": "naac"}).data["interpretedQuery"] == "NAAC corrected"
+        assert len(self.ai_requests) == 1
 
-        over = client.get("/api/v1/search/tasks/?q=second+different+query")
-        assert over.status_code == 429
-        assert over.data["error"]["code"] == "AI_BUDGET_EXCEEDED"
+    def test_cached_ai_classification_is_used_without_checking_the_budget(
+        self, tenant, alice, monkeypatch,
+    ):
+        client = _authed_client(alice, tenant.id)
+        client.get(self.TASKS, {"q": "naac"})
+
+        def _must_not_run(*args, **kwargs):
+            raise AssertionError("budget checked on a cache hit")
+
+        monkeypatch.setattr(ai_provider, "check_ai_budget", _must_not_run)
+        for url in (self.TASKS, self.STICKIES):
+            resp = client.get(url, {"q": "naac"})
+            assert resp.status_code == 200
+            assert resp.data["interpretedQuery"] == "NAAC corrected"
+        assert len(self.ai_requests) == 1
+
+    def test_openai_failure_fallback_is_still_cached(self, tenant, alice, openai_transport):
+        requests, _ = openai_transport(lambda request: httpx.Response(500, json={}))
+        client = _authed_client(alice, tenant.id)
+        for _ in range(2):
+            assert client.get(self.TASKS, {"q": "naac"}).status_code == 200
+        assert len(requests) == 1
+
+    def test_fallback_never_shows_other_users_or_tenants_data(
+        self, tenant, other_tenant, alice, bob, outsider, settings,
+    ):
+        settings.AI_DAILY_LIMIT_PER_USER = 0
+        foreigner = UserFactory(tenant=other_tenant)
+        own_task = TaskFactory(title="NAAC mine", assigner=alice, assignee=bob)
+        TaskFactory(title="NAAC colleagues only", assigner=bob, assignee=outsider)
+        TaskFactory(title="NAAC other tenant", assigner=foreigner, assignee=foreigner)
+        own_note = StickyNote.objects.create(user=alice, text="NAAC mine")
+        StickyNote.objects.create(user=bob, text="NAAC colleague")
+        StickyNote.objects.create(user=foreigner, text="NAAC other tenant")
+
+        client = _authed_client(alice, tenant.id)
+        tasks = client.get(self.TASKS, {"q": "naac"}).data
+        notes = client.get(self.STICKIES, {"q": "naac"}).data
+        assert [row["id"] for row in tasks["data"]] == [str(own_task.id)]
+        assert [row["id"] for row in notes["data"]] == [str(own_note.id)]
+        assert tasks["pagination"]["total"] == notes["pagination"]["total"] == 1
+
+    def test_per_minute_throttle_still_applies(self, tenant, alice, settings):
+        settings.AI_DAILY_LIMIT_PER_USER = 0
+        client = _authed_client(alice, tenant.id)
+        for _ in range(60):
+            assert client.get(self.TASKS, {"q": "naac"}).status_code == 200
+        resp = client.get(self.STICKIES, {"q": "naac"})
+        assert resp.status_code == 429
+        assert resp.data["error"]["code"] == "RATE_LIMITED"
+        assert self.ai_requests == []
+
+    def test_logs_one_line_without_the_query(self, tenant, alice, settings):
+        settings.AI_DAILY_LIMIT_PER_USER = 0
+        with capture_logs() as cap:
+            _authed_client(alice, tenant.id).get(self.TASKS, {"q": "confidential merger"})
+        entries = [e for e in cap if e["event"] == "search_classify_budget_exhausted"]
+        assert len(entries) == 1
+        assert entries[0]["tenant_id"] == str(tenant.id)
+        assert entries[0]["user_id"] == str(alice.id)
+        assert "confidential" not in str(entries[0])
+
+    def test_redis_failure_in_budget_check_is_not_swallowed(self, tenant, alice, monkeypatch):
+        def _redis_down(key):
+            raise ConnectionInterrupted(connection=None)
+
+        monkeypatch.setattr(ai_provider, "_incr_with_ttl", _redis_down)
+        resp = _authed_client(alice, tenant.id).get(self.TASKS, {"q": "naac"})
+        assert resp.status_code == 500
+        assert resp.data["error"]["code"] == "SERVER_ERROR"
+
+    def test_unrelated_app_error_in_budget_check_is_not_swallowed(self, tenant, alice, monkeypatch):
+        def _other_429(*args, **kwargs):
+            # Same status as a budget error on purpose: only the code may decide.
+            raise AppError("Unrelated", 429, "SOMETHING_ELSE")
+
+        monkeypatch.setattr(ai_provider, "check_ai_budget", _other_429)
+        resp = _authed_client(alice, tenant.id).get(self.TASKS, {"q": "naac"})
+        assert resp.status_code == 429
+        assert resp.data["error"]["code"] == "SOMETHING_ELSE"
 
 
 @pytest.mark.django_db

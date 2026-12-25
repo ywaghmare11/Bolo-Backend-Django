@@ -83,6 +83,36 @@ Respond with strict JSON, no prose, matching exactly this shape:
 "filters": {"status": "..."|null, "priority": "..."|null, "due": "..."|null}, \
 "detectedLanguage": "...", "interpretedQuery": "corrected term or null"}"""
 
+_NULLABLE_STRING = {"type": ["string", "null"]}
+
+# The SYSTEM_PROMPT shape as a strict JSON Schema. status/priority stay free text because
+# the alias tables above do the mapping, as the prompt tells the model.
+RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "resolvedKeywords": {"type": "array", "items": {"type": "string"}},
+        "resolvedAssigneeName": _NULLABLE_STRING,
+        "entityScope": {"type": "string", "enum": ["task", "sticky", "both"]},
+        "filters": {
+            "type": "object",
+            "properties": {
+                "status": _NULLABLE_STRING,
+                "priority": _NULLABLE_STRING,
+                "due": {"type": ["string", "null"], "enum": ["today", "tomorrow", "this_week", None]},
+            },
+            "required": ["status", "priority", "due"],
+            "additionalProperties": False,
+        },
+        "detectedLanguage": _NULLABLE_STRING,
+        "interpretedQuery": _NULLABLE_STRING,
+    },
+    "required": [
+        "resolvedKeywords", "resolvedAssigneeName", "entityScope", "filters",
+        "detectedLanguage", "interpretedQuery",
+    ],
+    "additionalProperties": False,
+}
+
 
 def _cache_key(query, source, user_id, tenant_id) -> str:
     # Hashed rather than embedding the raw query -- keeps the key length bounded
@@ -135,7 +165,7 @@ def call_openai_classify(
     """The single external-call boundary -- the only place the openai package is
     imported/used. Tests monkeypatch this function directly rather than hitting a
     real API, same pattern as apps/common/storage.py's boto3 calls. Routes through
-    apps.common.ai_provider for max_tokens/usage-logging -- no dedup_cache_key here
+    apps.common.ai_provider for the token cap/usage-logging -- no dedup_cache_key here
     since classify_search_query()'s own CACHE_TTL_SECONDS cache above already
     dedupes at the whole-classification level, including the deterministic
     post-processing, not just the raw call."""
@@ -152,6 +182,7 @@ def call_openai_classify(
         model=settings.OPENAI_SEARCH_MODEL,
         system_prompt=SYSTEM_PROMPT,
         user_content=user_payload,
+        response_schema=RESPONSE_SCHEMA,
         timeout=AI_TIMEOUT_SECONDS,
     )
 
@@ -236,8 +267,11 @@ def _normalize_priority(value) -> str | None:
 
 def _normalize_ai_output(raw: dict, query: str, roster: list[tuple[str, str]]) -> dict:
     keywords = raw.get("resolvedKeywords")
-    if not isinstance(keywords, list) or not keywords:
-        keywords = [query]
+    if not isinstance(keywords, list):
+        keywords = []
+    # A blank keyword would match every task the caller can see, a non-string would crash
+    # the query builder.
+    keywords = [k for k in keywords if isinstance(k, str) and k.strip()] or [query]
 
     ai_name = raw.get("resolvedAssigneeName")
     resolved_assignee = resolve_person(ai_name, roster) if ai_name else None
@@ -277,7 +311,7 @@ def classify_search_query(query: str, source: str, tenant_id, user_id, user) -> 
 
     roster = _tenant_roster(tenant_id)
 
-    raw = None
+    result = _default_classification(query)
     if settings.OPENAI_API_KEY:
         # Keyword search costs no AI, so an exhausted budget only turns off the AI layer.
         # Kept apart from the fallback below: only this exact code degrades (a Redis or
@@ -291,17 +325,17 @@ def classify_search_query(query: str, source: str, tenant_id, user_id, user) -> 
             logger.warning(
                 "search_classify_budget_exhausted", tenant_id=str(tenant_id), user_id=str(user_id),
             )
-            return _default_classification(query)
+            return result
         try:
             label_names = _visible_label_names(user, tenant_id)
             raw = call_openai_classify(query, source, roster, label_names, tenant_id, user_id)
+            # Inside the try: valid JSON of the wrong shape is an AI failure too.
+            result = _normalize_ai_output(raw, query, roster)
         except Exception:
             # Never a hard failure -- docs/api/global-search-ai-contract.md §6:
             # "if the AI call errors, times out, or is unavailable, search falls
             # back to a raw keyword match against resolvedKeywords: [query]."
             logger.warning("search_classify_ai_unavailable", exc_info=True)
-            raw = None
 
-    result = _normalize_ai_output(raw, query, roster) if raw is not None else _default_classification(query)
     cache.set(cache_key, result, timeout=CACHE_TTL_SECONDS)
     return result

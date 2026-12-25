@@ -37,6 +37,11 @@ BUDGET_TTL_SECONDS = 60 * 60 * 24  # 24h -- resets the daily counters
 # Applied to the connect, write and pool phases; the read phase uses the caller's timeout.
 CONNECT_TIMEOUT_SECONDS = 2
 
+# Always sent. gpt-6-luna otherwise defaults to "medium", which adds latency and bills
+# hidden reasoning tokens as output -- and those count towards max_completion_tokens, so
+# they could cut a reply short. Classification and extraction need no reasoning.
+REASONING_EFFORT = "none"
+
 
 def _budget_key(scope: str, *parts) -> str:
     today = time.strftime("%Y-%m-%d")
@@ -104,6 +109,7 @@ def chat_completion(
     model: str,
     system_prompt: str,
     user_content: str,
+    response_schema: dict,
     timeout: float,
     dedup_cache_key: str | None = None,
     dedup_cache_ttl: int = 30,
@@ -111,6 +117,10 @@ def chat_completion(
     """Returns the parsed JSON response body. Raises on any failure (network error,
     timeout, non-JSON content) -- callers keep their own except/fallback around this
     call exactly as before; this function does not swallow or degrade anything itself.
+
+    `response_schema` is sent as a strict JSON Schema, which requires every object in it
+    to list all its properties in `required` and set `additionalProperties: False`. The
+    reply is not re-checked against it here -- callers still normalize what they get.
 
     `timeout` is the read timeout: the longest wait between received data, NOT a total
     request deadline. A server that keeps sending data slowly can run past it."""
@@ -136,14 +146,18 @@ def chat_completion(
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_content},
             ],
-            response_format={"type": "json_object"},
+            response_format={
+                "type": "json_schema",
+                "json_schema": {"name": feature, "strict": True, "schema": response_schema},
+            },
+            reasoning_effort=REASONING_EFFORT,
             timeout=Timeout(
                 connect=CONNECT_TIMEOUT_SECONDS,
                 read=timeout,
                 write=CONNECT_TIMEOUT_SECONDS,
                 pool=CONNECT_TIMEOUT_SECONDS,
             ),
-            max_tokens=settings.AI_MAX_OUTPUT_TOKENS,
+            max_completion_tokens=settings.AI_MAX_OUTPUT_TOKENS,
         )
         usage = getattr(response, "usage", None)
         if usage:

@@ -311,12 +311,16 @@ AWS_S3_REGION = env("AWS_S3_REGION", default="ap-south-1")
 # key is the documented "AI unavailable" condition (apps/search/ai_classify.py falls
 # back to a raw keyword classification, never a hard failure), not a misconfiguration.
 OPENAI_API_KEY = env("OPENAI_API_KEY", default="")
-OPENAI_SEARCH_MODEL = env("OPENAI_SEARCH_MODEL", default="gpt-4o-mini")
+# gpt-4o-mini shuts down on 2027-01-14; OpenAI names gpt-6-luna as its replacement.
+# `or`, not just default=: a variable that is set but blank (as in the .env examples)
+# would otherwise send an empty model name.
+DEFAULT_OPENAI_MODEL = "gpt-6-luna"
+OPENAI_SEARCH_MODEL = env("OPENAI_SEARCH_MODEL", default="").strip() or DEFAULT_OPENAI_MODEL
 
 # Natural-language task field extraction (ROADMAP.md Phase 9, apps/tasks/ai_extract.py).
 # Shares OPENAI_API_KEY with Search -- same "empty key = documented AI-unavailable
 # fallback" contract, not a separate credential to provision.
-OPENAI_EXTRACT_MODEL = env("OPENAI_EXTRACT_MODEL", default="gpt-4o-mini")
+OPENAI_EXTRACT_MODEL = env("OPENAI_EXTRACT_MODEL", default="").strip() or DEFAULT_OPENAI_MODEL
 
 # AI cost guardrails (apps/common/ai_provider.py) -- applies to every feature that
 # routes through chat_completion(), currently ai_extract + ai_classify. The per-minute
@@ -325,7 +329,7 @@ OPENAI_EXTRACT_MODEL = env("OPENAI_EXTRACT_MODEL", default="gpt-4o-mini")
 # simple Redis INCR+TTL counter is enough for a guardrail, not a billing system.
 AI_DAILY_LIMIT_PER_USER = env.int("AI_DAILY_LIMIT_PER_USER", default=50)
 AI_DAILY_LIMIT_PER_TENANT = env.int("AI_DAILY_LIMIT_PER_TENANT", default=500)
-# Output token cap passed as max_tokens on every OpenAI call -- neither call site set
+# Output token cap passed as max_completion_tokens on every OpenAI call -- neither call site set
 # one before this, so a pathological response had no upper bound on its own cost.
 AI_MAX_OUTPUT_TOKENS = env.int("AI_MAX_OUTPUT_TOKENS", default=500)
 # Approximate USD cost per 1M tokens (the unit OpenAI publishes its prices in),
@@ -334,7 +338,10 @@ AI_MAX_OUTPUT_TOKENS = env.int("AI_MAX_OUTPUT_TOKENS", default=500)
 # billing dashboard is the source of truth for actual invoicing. Extend
 # this table when a new model is introduced; an unlisted model logs cost as None
 # rather than raising, since a slightly-stale cost table shouldn't ever fail a request.
+# gpt-6-luna: standard prices checked on 2026-12-25 (cached input is cheaper, so real
+# cost can be lower).
 AI_COST_PER_1M_TOKENS_USD = {
+    "gpt-6-luna": {"input": 0.10, "output": 0.50},
     "gpt-4o-mini": {"input": 0.15, "output": 0.60},
     "gpt-4o": {"input": 2.50, "output": 10.00},
 }

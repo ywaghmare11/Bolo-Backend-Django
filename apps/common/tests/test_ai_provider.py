@@ -12,6 +12,8 @@ from apps.common.exceptions import AppError
 from apps.tenants.factories import TenantFactory
 from apps.users.factories import UserFactory
 
+SCHEMA = {"type": "object", "properties": {}, "required": [], "additionalProperties": False}
+
 
 class _FakeUsage:
     def __init__(self, prompt_tokens, completion_tokens):
@@ -54,7 +56,7 @@ class _FakeChat:
 class _FakeOpenAI:
     """Stands in for `openai.OpenAI(...)` -- captures every call() kwargs list into
     a shared list the test passed in, so assertions can inspect what was actually
-    sent (max_tokens, model, etc.) without a real API call."""
+    sent (max_completion_tokens, model, etc.) without a real API call."""
 
     def __init__(self, calls, response_body):
         self._calls = calls
@@ -115,18 +117,18 @@ class TestCheckAiBudget:
 
 @pytest.mark.django_db
 class TestChatCompletion:
-    def test_calls_openai_with_max_tokens_and_returns_parsed_json(self, settings, monkeypatch):
+    def test_calls_openai_with_a_token_cap_and_returns_parsed_json(self, settings, monkeypatch):
         settings.AI_MAX_OUTPUT_TOKENS = 321
         calls = []
         monkeypatch.setattr("openai.OpenAI", _FakeOpenAI(calls, {"result": "ok"}))
 
         result = ai_provider.chat_completion(
             feature="test_feature", tenant_id=None, user_id=None, model="gpt-4o-mini",
-            system_prompt="sys", user_content="hello", timeout=8,
+            system_prompt="sys", user_content="hello", response_schema=SCHEMA, timeout=8,
         )
         assert result == {"result": "ok"}
         assert len(calls) == 1
-        assert calls[0]["max_tokens"] == 321
+        assert calls[0]["max_completion_tokens"] == 321
         assert calls[0]["model"] == "gpt-4o-mini"
 
     def test_dedup_cache_hit_skips_the_second_openai_call(self, settings, monkeypatch):
@@ -136,11 +138,11 @@ class TestChatCompletion:
 
         first = ai_provider.chat_completion(
             feature="test_feature", tenant_id="tenant-1", user_id="user-1", model="gpt-4o-mini",
-            system_prompt="sys", user_content="hello", timeout=8, dedup_cache_key=key,
+            system_prompt="sys", user_content="hello", response_schema=SCHEMA, timeout=8, dedup_cache_key=key,
         )
         second = ai_provider.chat_completion(
             feature="test_feature", tenant_id="tenant-1", user_id="user-1", model="gpt-4o-mini",
-            system_prompt="sys", user_content="hello", timeout=8, dedup_cache_key=key,
+            system_prompt="sys", user_content="hello", response_schema=SCHEMA, timeout=8, dedup_cache_key=key,
         )
         assert first == second == {"result": "cached-me"}
         assert len(calls) == 1  # the second call was served from cache, not OpenAI
@@ -151,11 +153,11 @@ class TestChatCompletion:
 
         ai_provider.chat_completion(
             feature="test_feature", tenant_id=None, user_id=None, model="gpt-4o-mini",
-            system_prompt="sys", user_content="hello", timeout=8,
+            system_prompt="sys", user_content="hello", response_schema=SCHEMA, timeout=8,
         )
         ai_provider.chat_completion(
             feature="test_feature", tenant_id=None, user_id=None, model="gpt-4o-mini",
-            system_prompt="sys", user_content="hello", timeout=8,
+            system_prompt="sys", user_content="hello", response_schema=SCHEMA, timeout=8,
         )
         assert len(calls) == 2
 
@@ -163,7 +165,7 @@ class TestChatCompletion:
 def _call_provider(timeout=8):
     return ai_provider.chat_completion(
         feature="test_feature", tenant_id="tenant-1", user_id="user-1", model="gpt-4o-mini",
-        system_prompt="sys", user_content="private text", timeout=timeout,
+        system_prompt="sys", user_content="private text", response_schema=SCHEMA, timeout=timeout,
     )
 
 
@@ -245,6 +247,12 @@ class TestEstimateCostUsd:
         assert ai_provider._estimate_cost_usd("gpt-4o-mini", 1_000_000, 0) == pytest.approx(0.15)
         assert ai_provider._estimate_cost_usd("gpt-4o-mini", 0, 1_000_000) == pytest.approx(0.60)
         assert ai_provider._estimate_cost_usd("gpt-4o-mini", 1000, 1000) == pytest.approx(0.00075)
+
+    def test_gpt_6_luna_prices(self):
+        assert ai_provider._estimate_cost_usd("gpt-6-luna", 1_000_000, 0) == pytest.approx(0.10)
+        assert ai_provider._estimate_cost_usd("gpt-6-luna", 0, 1_000_000) == pytest.approx(0.50)
+        # 450 * $0.10/1M + 60 * $0.50/1M
+        assert ai_provider._estimate_cost_usd("gpt-6-luna", 450, 60) == pytest.approx(0.000075)
 
     def test_realistic_small_request(self):
         # 450 * $0.15/1M + 60 * $0.60/1M

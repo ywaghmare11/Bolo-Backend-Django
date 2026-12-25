@@ -19,7 +19,7 @@ each other:
 |---|---|---|
 | Per-minute burst throttle | `DEFAULT_THROTTLE_RATES` (`ai_extract`, `search`) in `config/settings/base.py` | A client hammering the endpoint in a tight loop |
 | Daily budget | `AI_DAILY_LIMIT_PER_USER` / `AI_DAILY_LIMIT_PER_TENANT` env vars, enforced via Redis counters in `ai_provider.check_ai_budget` | Sustained abuse the per-minute throttle doesn't catch (many requests spread across a day) |
-| Output token cap | `AI_MAX_OUTPUT_TOKENS` env var, passed as `max_tokens` on every call | A single pathological response ballooning cost |
+| Output token cap | `AI_MAX_OUTPUT_TOKENS` env var, passed as `max_completion_tokens` on every call | A single pathological response ballooning cost |
 
 No OpenAI call is made once either budget is exceeded. What the client sees depends
 on the feature:
@@ -77,6 +77,49 @@ received data, so a server that keeps sending slowly can keep a request alive pa
 Each phase also has its own limit, and slow DNS or several unreachable addresses can add
 time. Nothing in the app enforces a hard total; Gunicorn's 30s worker timeout is the
 final stop.
+
+### OpenAI model
+
+Search and task extraction use `gpt-6-luna` (`DEFAULT_OPENAI_MODEL` in
+`config/settings/base.py`). The previous model, `gpt-4o-mini`, shuts down on
+**14 January 2027**; OpenAI names `gpt-6-luna` as its replacement.
+
+| Request setting | Value | Why |
+|---|---|---|
+| `reasoning_effort` | always `none` | The model's own default is `medium`, which is slower and bills hidden reasoning tokens as output |
+| `max_completion_tokens` | `AI_MAX_OUTPUT_TOKENS` | Replaces the deprecated `max_tokens` |
+| `response_format` | strict `json_schema` | The JSON format OpenAI lists for this model; its JSON-mode documentation does not name GPT-6 |
+
+**Not yet tested against the real API.** All tests use hand-written replies. If the model
+rejected these requests, nothing would crash: extraction would return empty fields and
+search would use keywords, both with `200`. The only sign is `ai_usage` lines with
+`success=false`, so check those after the first deployment. Before relying on it, confirm
+with a real key and made-up data:
+
+- the account can use `gpt-6-luna`, and it accepts the three settings above and both schemas
+- reasoning tokens are zero, and replies fit within `AI_MAX_OUTPUT_TOKENS`
+- replies arrive within the 8s read timeout, including the first call with a new schema,
+  which OpenAI says is slower
+- answer quality for English, Hindi, misspellings, names, relative dates and vague queries
+- logged cost agrees with OpenAI's billing dashboard
+
+**A code deployment alone may not change the model in production.** Environment variables
+override the code default, and `deploy-simple.yml` replaces only the image in the existing
+ECS task definition, so variables set there by hand carry over. An old
+`OPENAI_SEARCH_MODEL=gpt-4o-mini` would survive the deployment and fail after the shutdown
+date. Before the next production deployment, check the web and worker task definitions and
+the secrets they reference:
+
+1. `OPENAI_SEARCH_MODEL` and `OPENAI_EXTRACT_MODEL` are absent, blank or `gpt-6-luna`.
+2. `OPENAI_API_KEY` is present if AI should be on (`aws-deploy-from-scratch.md` does not set it).
+3. After deploying, `ai_usage` lines show `model=gpt-6-luna` and `success=true`.
+
+**The legacy Node backend is not migrated.** It hardcodes `gpt-4o-mini` in
+`src/search/searchClassify.ts` and `src/voice/intent.js`, so an environment variable cannot
+change it. `bolo-web` voice commands (`POST /voice/classify`) exist only there. If Node is
+still in use, it needs its own model, token-limit, `reasoning_effort` and JSON-format change
+plus voice testing before the shutdown date; otherwise both features drop to their non-AI
+fallbacks.
 
 ## Disaster recovery
 
@@ -142,6 +185,11 @@ CloudWatch Logs metric filter over a structured log line this app already emits.
 
 ## Troubleshooting quick-reference
 
+- **AI suggestions are empty, or search ignores names and filters, with no errors shown**:
+  look for `ai_usage` lines with `success=false`, then the `task_extract_ai_unavailable` or
+  `search_classify_ai_unavailable` warning beside them for the cause. A 404
+  `model_not_found` means the configured model is retired or unavailable to the account;
+  see "OpenAI model" above.
 - **`429 AI_BUDGET_EXCEEDED` on `/tasks/extract`, or `search_classify_budget_exhausted`
   in the logs** (search itself returns `200`): the caller's tenant or user hit
   `AI_DAILY_LIMIT_PER_TENANT`/`AI_DAILY_LIMIT_PER_USER` for the day. Check the

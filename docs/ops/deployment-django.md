@@ -125,6 +125,7 @@ Every environment-specific value is an env var, never committed:
 | `ALLOWED_HOSTS` | `localhost,127.0.0.1` | the ALB / domain name (SSM param) |
 | `S3_BUCKET_NAME`, `SES_FROM_EMAIL` | blank (mocked/console) | SSM params; **no AWS keys** — the ECS task role grants S3/SES |
 | `OPENAI_API_KEY` | blank (fallback path) | Secrets Manager |
+| `OPENAI_SEARCH_MODEL`, `OPENAI_EXTRACT_MODEL` | blank (default model) | leave unset; a value here overrides the code default (see `production-readiness-runbook.md`, "OpenAI model") |
 
 `config/settings/base.py` reads these through `django-environ` and **crashes at
 startup if a required one is missing** — a misconfigured task fails its health

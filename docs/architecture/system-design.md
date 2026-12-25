@@ -884,7 +884,7 @@ Token strategy (long-lived vs refresh rotation), SSO/"Sign in with Google" — *
 | Compute | EC2 (t3 family) | No Kubernetes for MVP |
 | Database | RDS PostgreSQL Multi-AZ | Primary datastore |
 | Object storage | S3 | Evidence files; optional voice audio |
-| Search | PostgreSQL + standalone AI query-understanding layer (OpenAI `gpt-4o-mini`) | **Changed 2026-07-23 (W24 updated) — no longer OpenSearch.** Built for Task/Subtask + Sticky Note only, not "every entity." OpenSearch was priced out (₹2,000–9,000/month unbudgeted) — see `tech-playbook/decisions/database.md`. Full design: `docs/api/global-search-ai-contract.md` |
+| Search | PostgreSQL + standalone AI query-understanding layer (OpenAI `gpt-6-luna` by default here; the legacy Node backend still uses `gpt-4o-mini`) | **Changed 2026-07-23 (W24 updated) — no longer OpenSearch.** Built for Task/Subtask + Sticky Note only, not "every entity." OpenSearch was priced out (₹2,000–9,000/month unbudgeted) — see `tech-playbook/decisions/database.md`. Full design: `docs/api/global-search-ai-contract.md` |
 | Scheduler | EventBridge Scheduler + Lambda | Reminder + due-date triggers |
 | Web push | Web Push API / FCM-web | Desktop PWA confirmed (W29) — in scope V1; native FCM/APNs deferred with mobile |
 | Load balancer | ALB | HTTPS termination |

@@ -55,6 +55,22 @@ Rules:
 Respond with strict JSON, no prose, matching exactly this shape:
 {{"title": "... or null", "personName": "... or null", "dueDate": "YYYY-MM-DD or null", "priority": "... or null"}}"""
 
+_NULLABLE_STRING = {"type": ["string", "null"]}
+
+# The prompt's shape as a strict JSON Schema. priority and dueDate stay plain strings:
+# _normalize_extraction() maps and validates them.
+RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "title": _NULLABLE_STRING,
+        "personName": _NULLABLE_STRING,
+        "dueDate": _NULLABLE_STRING,
+        "priority": _NULLABLE_STRING,
+    },
+    "required": ["title", "personName", "dueDate", "priority"],
+    "additionalProperties": False,
+}
+
 
 def _default_extraction() -> dict:
     """The documented AI-unavailable fallback -- every field null, so the
@@ -67,7 +83,7 @@ def call_openai_extract(text: str, tenant_id=None, user_id=None) -> dict:
     """The single external-call boundary. Tests monkeypatch this function
     directly rather than hitting a real API, same pattern as
     apps.search.ai_classify.call_openai_classify. Routes through
-    apps.common.ai_provider for max_tokens/usage-logging/dedup-caching -- the
+    apps.common.ai_provider for the token cap/usage-logging/dedup-caching -- the
     budget check itself happens one level up in extract_fields(), not here, so a
     budget rejection isn't swallowed by this function's caller's AI-unavailable
     fallback."""
@@ -80,6 +96,7 @@ def call_openai_extract(text: str, tenant_id=None, user_id=None) -> dict:
         model=settings.OPENAI_EXTRACT_MODEL,
         system_prompt=system_prompt,
         user_content=text,
+        response_schema=RESPONSE_SCHEMA,
         timeout=AI_TIMEOUT_SECONDS,
         dedup_cache_key=dedup_key,
     )

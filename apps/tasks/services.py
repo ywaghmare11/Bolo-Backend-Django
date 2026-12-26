@@ -369,7 +369,8 @@ class TaskService:
                 "A subtask cannot be assigned back to the parent task's assigner",
                 code="ASSIGNMENT_LOOP",
             )
-        if due_date >= parent.due_date:
+        # An IN_PROGRESS parent keeps its status when its date is cleared: no limit then.
+        if parent.due_date is not None and due_date >= parent.due_date:
             raise ValidationError(
                 "Subtask due date must be earlier than the parent task's due date",
                 code="SUBTASK_DUE_DATE_INVALID",

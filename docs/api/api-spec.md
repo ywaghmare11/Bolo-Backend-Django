@@ -588,7 +588,7 @@ Request:
 {
   "title": "Compile criterion A1 data",         // required
   "assigneeId": "uuid",                          // required — cannot be parent task's assigner
-  "dueDate": "2026-06-25T17:00:00Z",            // required — must be < parent.dueDate
+  "dueDate": "2026-06-25T17:00:00Z",            // required — must be < parent.dueDate, if the parent has one
   "priority": "P2",                              // optional — omitted, null or "" means P3
   "description": "...",                          // optional
   "evidenceRequired": true                       // optional — default false; not inherited from the parent

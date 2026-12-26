@@ -20,8 +20,8 @@ class LabelService:
 
     @staticmethod
     def list_my_labels(user, tenant_id):
-        """Backs both GET /labels/shared and GET /labels/mine -- both are
-        documented as the identical created_by=request.user query, just
+        """Backs GET /labels, /labels/shared and /labels/mine -- all are the
+        identical created_by=request.user query, just
         surfaced for different UI purposes (main-label picker vs personal-
         label picker). Also read once per task-detail load for
         `myPersonalLabels`. Cache-aside (ROADMAP.md Phase 12): busted by

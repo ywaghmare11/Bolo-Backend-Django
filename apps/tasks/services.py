@@ -23,11 +23,11 @@ def _validate_same_tenant_assignee(assignee_id, tenant_id):
     return assignee
 
 
-def _validate_owned_label(label_id, user, tenant_id):
+def _validate_owned_label(label_id, user, tenant_id, field="mainLabelId"):
     if label_id is None:
         return
     if LabelRepository.get_owned_by(label_id, user, tenant_id) is None:
-        raise ValidationError("mainLabelId is invalid")
+        raise ValidationError(f"{field} is invalid")
 
 
 class TaskService:
@@ -150,6 +150,18 @@ class TaskService:
             tenant_id, task.assigner_id, task.assignee_id, previous_assignee_id,
         )
         return task
+
+    @staticmethod
+    def set_assignee_label(user, tenant_id, task_id, assignee_label_id):
+        """The assignee's own private label; None clears it. No notification: the
+        assigner must not learn about it."""
+        task = TaskRepository.get_by_id(task_id, tenant_id)
+        if task.assignee_id != user.id:
+            raise ForbiddenError("You are not the assignee of this task")
+        if task.status in (TaskStatus.DONE_D, TaskStatus.CANCELLED):
+            raise ConflictError("Task is in a terminal state", code="TASK_TERMINAL")
+        _validate_owned_label(assignee_label_id, user, tenant_id, field="assigneeLabelId")
+        return TaskRepository.update(task, assignee_label_id=assignee_label_id)
 
     @staticmethod
     def delete_task(user, tenant_id, task_id):

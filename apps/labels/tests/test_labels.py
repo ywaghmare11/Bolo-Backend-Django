@@ -148,3 +148,62 @@ class TestLabelDelete:
         resp = client.delete(f"/api/v1/labels/{label_id}/")
         assert resp.status_code == 409
         assert resp.data["error"]["code"] == "LABEL_IN_USE"
+
+
+@pytest.mark.django_db
+class TestLabelList:
+    """GET /labels, called without a trailing slash exactly as bolo-web does."""
+
+    URL = "/api/v1/labels"
+
+    def test_unauthenticated_rejected(self):
+        assert APIClient().get(self.URL).status_code == 401
+
+    def test_empty_list(self):
+        user = UserFactory()
+        resp = _authed_client(user, user.tenant_id).get(self.URL)
+        assert resp.status_code == 200
+        assert resp.data["data"] == []
+
+    def test_exact_response_shape(self):
+        user = UserFactory(name="Asha")
+        label = ProjectLabel.objects.create(
+            tenant=user.tenant, created_by=user, name="NAAC", color_code="#E53E3E", description="Cycle 4",
+        )
+        row = _authed_client(user, user.tenant_id).get(self.URL).data["data"][0]
+        assert row.pop("createdAt").endswith("+05:30")
+        assert row == {
+            "id": str(label.id),
+            "name": "NAAC",
+            "colorCode": "#E53E3E",
+            "description": "Cycle 4",
+            "createdBy": str(user.id),
+            "createdByName": "Asha",
+        }
+
+    @pytest.mark.parametrize("role_level", ["TOP", "MID", "EXECUTOR"])
+    def test_only_own_labels_whatever_the_role(self, role_level):
+        user = UserFactory()
+        colleague = UserFactory(tenant=user.tenant)
+        outsider = UserFactory()
+        for owner, name in [(user, "Mine"), (colleague, "Colleague"), (outsider, "Outsider")]:
+            ProjectLabel.objects.create(tenant=owner.tenant, created_by=owner, name=name)
+        # Even one applied to a task the caller is assigned stays out of their picker.
+        TaskFactory(
+            assigner=colleague, assignee=user,
+            main_label=ProjectLabel.objects.get(name="Colleague"),
+        )
+
+        resp = _authed_client(user, user.tenant_id, role_level).get(self.URL)
+        assert [label["name"] for label in resp.data["data"]] == ["Mine"]
+
+    def test_reflects_writes_and_renamed_creator_despite_cache(self):
+        user = UserFactory(name="Old Name")
+        client = _authed_client(user, user.tenant_id)
+        assert client.get(self.URL).data["data"] == []
+
+        client.post(self.URL, {"name": "NAAC"}, format="json")
+        assert client.get(self.URL).data["data"][0]["createdByName"] == "Old Name"
+
+        client.patch("/api/v1/me", {"name": "New Name"}, format="json")
+        assert client.get(self.URL).data["data"][0]["createdByName"] == "New Name"

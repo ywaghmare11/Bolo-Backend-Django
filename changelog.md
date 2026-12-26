@@ -5,6 +5,10 @@
 
 ---
 
+## 2026-12-26
+
+- `[BE]` **Five endpoints `bolo-web` calls but Django lacked** (Milestone 0, branch `chore/milestone-0-baseline`). `GET /tenant/members` (paged, default 50, maximum 100, `deptId`/`roleLevel` filters), `GET /tenant/roles`, `GET /departments`, `GET /labels` (own labels, with description and creator) and `PATCH /tasks/:id/assignee-label` (assignee only, own labels only, `null` clears). The lookups are open to every tenant member and scoped by the token's tenant. Setting the private label sends no notification and is audited as `TASK_LABEL_CHANGED` with the label id only. `POST /labels`, `/labels/mine` and `/labels/shared` are unchanged. No migration. **Known limits:** `bolo-web` requests one page of 50 members, so larger tenants need a frontend change to show everyone; and `PATCH /tasks/:id` still clears the assignee's label whenever `assigneeId` is sent unchanged, which is a separate fix.
+
 ## 2026-12-25
 
 - `[BE]` **Fix: days now follow India time instead of UTC** (Milestone 0, branch `chore/milestone-0-baseline`). A due date picked without a time is midnight in India, which is the previous day in UTC, so the task was marked overdue on its own due day; due-date emails also went out at 12:30 instead of 07:00. `TIME_ZONE` is now `Asia/Kolkata`, which moves Celery beat, "this week", search ranges and AI budget resets with it. Storage stays UTC; no migration. Date comparisons in `nudge_rules.py`, `ai_extract.py`, `services.py` and the budget key now use `timezone.localdate()`. All API datetimes go through the new `apps/common/datetimes.py:api_datetime()` and carry the `+05:30` that `api-spec.md` promises (they were `+00:00`). Tasks already marked overdue are not rewritten. The pre-deployment check and two `bolo-web` date bugs are in `docs/ops/production-readiness-runbook.md`.

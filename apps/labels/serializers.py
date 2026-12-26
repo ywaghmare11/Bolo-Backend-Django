@@ -2,6 +2,8 @@ import re
 
 from rest_framework import serializers
 
+from apps.common.datetimes import api_datetime
+
 HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 
@@ -36,3 +38,17 @@ class LabelListItemSerializer(serializers.Serializer):
     name = serializers.CharField()
     colorCode = serializers.CharField(source="color_code")
     createdAt = serializers.DateTimeField(source="created_at")
+
+
+def serialize_own_label(label, creator) -> dict:
+    """GET /labels row. A caller only ever sees labels they created, so the creator
+    is passed in: the cached rows need no join and never carry an outdated name."""
+    return {
+        "id": str(label.id),
+        "name": label.name,
+        "colorCode": label.color_code,
+        "description": label.description,
+        "createdBy": str(creator.id),
+        "createdByName": creator.name,
+        "createdAt": api_datetime(label.created_at),
+    }

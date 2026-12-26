@@ -26,6 +26,7 @@ from drf_spectacular.views import (
 from apps.broadcasts.views import BroadcastImagePresignView
 from apps.evidence.views import EvidencePresignView
 from apps.tasks.views import VoicePresignView
+from apps.tenants.views import DepartmentListView
 from apps.users.views import ProfilePicturePresignView
 
 
@@ -63,6 +64,7 @@ urlpatterns = [
     path('api/v1/tasks/', include('apps.evidence.urls')),
     path('api/v1/labels/', include('apps.labels.urls')),
     path('api/v1/tenant/', include('apps.tenants.urls')),
+    path('api/v1/departments/', DepartmentListView.as_view(), name='department-list'),
     path('api/v1/sticky-notes/', include('apps.sticky_notes.urls')),
     path('api/v1/broadcast-notices/', include('apps.broadcasts.urls')),
     path('api/v1/search/', include('apps.search.urls')),

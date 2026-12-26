@@ -5,11 +5,16 @@ from apps.labels.serializers import (
     LabelCreateSerializer,
     LabelListItemSerializer,
     LabelUpdateSerializer,
+    serialize_own_label,
 )
 from apps.labels.services import LabelService
 
 
-class LabelCreateView(APIView):
+class LabelListCreateView(APIView):
+    def get(self, request):
+        labels = LabelService.list_my_labels(request.user, request.tenant_id)
+        return success_response([serialize_own_label(x, request.user) for x in labels], "OK")
+
     def post(self, request):
         serializer = LabelCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)

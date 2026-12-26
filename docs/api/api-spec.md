@@ -503,6 +503,22 @@ Response 200:
 
 ---
 
+### PATCH /tasks/:id/assignee-label — assignee sets their private label
+
+**Access:** the task's assignee only; everyone else in the tenant gets 403, including the assigner. Also works for a subtask id.
+
+```json
+Request: { "assigneeLabelId": "uuid" }   // null clears it; the key is required
+Response 200:
+{ "data": { "id": "uuid", "title": "...", "status": "IN_PROGRESS", "...": "same fields as PATCH /tasks/:id", "assigneeLabel": { "id": "uuid", "name": "Urgent" } }, "message": "Assignee label updated" }
+```
+
+The label must be one the caller created in this tenant. A label that belongs to someone else gets the same 400 as one that does not exist. No notification is sent. The audit log records the label id, never its name.
+
+**Errors:** 400 (`VALIDATION_ERROR`) · 401 · 403 · 404 · 409 (`TASK_TERMINAL`) · 500
+
+---
+
 ### POST /tasks/:id/cancel — assigner cancels task
 
 Transitions any non-terminal state → `CANCELLED`. Cascades cancel to all non-DONE_D subtasks. Notifies assignee (unless task was in DRAFT).
@@ -901,6 +917,19 @@ Response 200: audio/webm bytes (or the object's stored Content-Type)
 ## 7. Labels
 
 A single `ProjectLabel` table serves both main labels (set by assigner on task) and assignee personal labels (set by assignee on task). Each user sees only labels they created (`createdBy = req.userId`). Labels cannot be deleted while applied to any task (`onDelete: Restrict`).
+
+### GET /labels — the caller's own labels
+
+Returns every label the calling user created, ordered by name. Other users' labels are never returned, whatever the caller's role. This is the list `bolo-web` uses.
+
+**Access:** `requireAuth`
+
+```json
+Response 200:
+{ "data": [ { "id": "uuid", "name": "NAAC", "colorCode": "#6B7280", "description": "Cycle 4", "createdBy": "uuid", "createdByName": "Asha Nair", "createdAt": "2026-12-26T10:00:00+05:30" } ] }
+```
+
+---
 
 ### GET /labels/shared — assigner's label picker
 
@@ -1898,7 +1927,11 @@ Response 200:
 }
 ```
 
-**`profilePicUrl`/`joinedAt`**: `profilePicUrl` is the streaming path from `GET /users/:userId/profile-picture/file` above, or `null`. `joinedAt` is the member's `TenantMembership.createdAt`. **Note:** this specific endpoint, `GET /tenant/members`, is not built here — only the profile-picture endpoints it would reference are; see CLAUDE.md. There is also no tenant self-service member CRUD in this project at all (`GET /tenant/members`, `GET /tenant/roles`, invite/remove) — a separate, larger gap from profile picture, out of scope for that slice.
+**`profilePicUrl`/`joinedAt`**: `profilePicUrl` is the streaming path from `GET /users/:userId/profile-picture/file` above, or `null`. `joinedAt` is the member's `TenantMembership.createdAt`.
+
+**Paging:** default `limit` is 50, maximum 100, ordered by name then email. Read `pagination.total` and request further pages for larger tenants; `limit=50` alone returns only the first 50 members. `deptId` and `roleLevel` are optional; an invalid value returns 400.
+
+**bolo-backend-django (2026-12-26):** built, along with `GET /tenant/roles` and `GET /departments`. Tenant self-service member changes (invite, remove) are still not built here.
 
 ---
 
@@ -2662,6 +2695,7 @@ Response 200:
 | POST /tasks/:id/accept | requireAuth | none | service: must be assigneeId |
 | POST /tasks/:id/done-a | requireAuth | none | service: must be assigneeId |
 | POST /tasks/:id/done-d | requireAuth | none | service: must be assignerId |
+| PATCH /tasks/:id/assignee-label | requireAuth | none | service: must be assigneeId; label must be own |
 | POST /tasks/:id/cancel | requireAuth | none | service: must be assignerId |
 | POST /tasks/:taskId/subtasks | requireAuth | none | service: must be parent assigneeId |
 | GET /tasks/:id/comments | requireAuth | none | service: assigner or assignee |

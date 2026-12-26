@@ -9,6 +9,7 @@ from apps.common.exceptions import ValidationError
 from apps.common.pagination import BoloPageNumberPagination
 from apps.common.responses import success_response
 from apps.tasks.serializers import (
+    AssigneeLabelUpdateSerializer,
     SubtaskCreateSerializer,
     TaskCreateSerializer,
     TaskDetailSerializer,
@@ -19,6 +20,7 @@ from apps.tasks.serializers import (
     VoicePresignSerializer,
     serialize_extraction,
     serialize_task_created,
+    serialize_task_for_assignee,
     serialize_voice_recording,
 )
 from apps.tasks.services import TaskService
@@ -101,6 +103,17 @@ class TaskDetailView(APIView):
     def delete(self, request, task_id):
         TaskService.delete_task(request.user, request.tenant_id, task_id)
         return success_response(None, "Task deleted")
+
+
+class TaskAssigneeLabelView(APIView):
+    def patch(self, request, task_id):
+        serializer = AssigneeLabelUpdateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        task = TaskService.set_assignee_label(
+            request.user, request.tenant_id, task_id, **serializer.validated_data,
+        )
+        return success_response(serialize_task_for_assignee(task), "Assignee label updated")
 
 
 class TaskAcceptView(APIView):

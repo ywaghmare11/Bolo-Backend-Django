@@ -1,3 +1,4 @@
+from django.db.models import Count
 from django.utils import timezone
 
 from apps.common.enums import TenantStatus
@@ -66,6 +67,18 @@ class TenantRepository:
         return tenants
 
 
+class DepartmentRepository:
+    @staticmethod
+    def list_for_tenant(tenant_id):
+        # Counts memberships via `user` because TenantMembership has a composite PK.
+        return (
+            Department.objects.filter(tenant_id=tenant_id)
+            .select_related("head")
+            .annotate(member_count_annotated=Count("memberships__user"))
+            .order_by("name", "id")
+        )
+
+
 class MembershipRepository:
     @staticmethod
     def get_profile_for_user(user_id: str) -> TenantMembership:
@@ -91,14 +104,27 @@ class MembershipRepository:
         )
 
     @staticmethod
-    def list_for_tenant(tenant_id):
-        """All members of one tenant, for the operator console's member table
-        (Phase 15d). Returns a QuerySet (the view paginates it), user +
-        department preloaded, ordered by name."""
+    def list_for_tenant(tenant_id, department_id=None, role_level=None):
+        """Members of one tenant, for GET /tenant/members and the operator
+        console's member table (Phase 15d). Returns a QuerySet (the view
+        paginates it), user + department preloaded. Email is unique, so the
+        order is stable and no member is skipped or repeated across pages."""
+        qs = TenantMembership.objects.filter(tenant_id=tenant_id)
+        if department_id:
+            qs = qs.filter(department_id=department_id)
+        if role_level:
+            qs = qs.filter(role_level=role_level)
+        return qs.select_related("user", "department").order_by("user__name", "user__email")
+
+    @staticmethod
+    def role_label_counts(tenant_id):
+        """One row per distinct (role_level, role_label) with how many members
+        use it. Members without a label are left out."""
         return (
-            TenantMembership.objects.filter(tenant_id=tenant_id)
-            .select_related("user", "department")
-            .order_by("user__name", "user__email")
+            TenantMembership.objects.filter(tenant_id=tenant_id, role_label__isnull=False)
+            .exclude(role_label="")
+            .values("role_level", "role_label")
+            .annotate(member_count=Count("user"))
         )
 
     @staticmethod

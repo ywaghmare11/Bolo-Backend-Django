@@ -45,6 +45,11 @@ class TaskUpdateSerializer(serializers.Serializer):
     evidenceRequired = serializers.BooleanField(source="evidence_required", required=False)
 
 
+class AssigneeLabelUpdateSerializer(serializers.Serializer):
+    # Required, so a body without the key is an error rather than a silent clear.
+    assigneeLabelId = serializers.UUIDField(source="assignee_label_id", allow_null=True)
+
+
 class TaskExtractSerializer(serializers.Serializer):
     text = serializers.CharField(min_length=TEXT_MIN_LENGTH, max_length=TEXT_MAX_LENGTH)
 
@@ -79,6 +84,15 @@ def serialize_task_created(task) -> dict:
         "parentTaskId": str(task.parent_task_id) if task.parent_task_id else None,
         "evidenceRequired": task.evidence_required,
         "createdAt": api_datetime(task.created_at),
+    }
+
+
+def serialize_task_for_assignee(task) -> dict:
+    """Adds the private assignee label -- only ever return this to the assignee."""
+    label = task.assignee_label
+    return {
+        **serialize_task_created(task),
+        "assigneeLabel": {"id": str(label.id), "name": label.name} if label else None,
     }
 
 

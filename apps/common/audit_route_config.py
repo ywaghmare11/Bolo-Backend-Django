@@ -145,6 +145,13 @@ AUDIT_ROUTE_CONFIG = {
         "id_resolver": _url_kwarg("task_id"),
         "action": AuditAction.TASK_DELETED,
     },
+    # Records only the label id, never its name -- the label is private to the assignee.
+    ("PATCH", "task-assignee-label"): {
+        **_TASK_ROW,
+        "tracked_fields": ["assignee_label_id"],
+        "id_resolver": _url_kwarg("task_id"),
+        "action": AuditAction.TASK_LABEL_CHANGED,
+    },
     ("POST", "task-accept"): {
         **_TASK_ROW,
         "id_resolver": _url_kwarg("task_id"),

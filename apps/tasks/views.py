@@ -48,7 +48,9 @@ class TaskListCreateView(APIView):
         paginator = BoloPageNumberPagination()
         page = paginator.paginate_queryset(qs, request, view=self)
         page = TaskService.attach_latest_comments(page)
-        data = TaskListItemSerializer(page, many=True).data
+        data = TaskListItemSerializer(
+            page, many=True, context={"viewer_id": request.user.id},
+        ).data
         return Response(paginator.get_paginated_response(data))
 
     def post(self, request):
@@ -86,7 +88,8 @@ class TaskExtractView(APIView):
 class TaskDetailView(APIView):
     def get(self, request, task_id):
         result = TaskService.get_task_detail(request.user, request.tenant_id, task_id)
-        return success_response(TaskDetailSerializer(result).data, "OK")
+        data = TaskDetailSerializer(result, context={"viewer_id": request.user.id}).data
+        return success_response(data, "OK")
 
     def patch(self, request, task_id):
         if "title" in request.data:

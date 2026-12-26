@@ -113,8 +113,8 @@ class VoiceRecording(CreatedOnlyModel):
     # S3 object key, not a URL -- pre-signed GET URL generated on demand
     audio_url = models.CharField(max_length=512, null=True, blank=True)
     # Lets the frontend gate whether to show the Voice Recording section at all --
-    # added upstream 2026-08-01ish (bolo-backend-django sync 2026-08-03). Not part
-    # of the POST /tasks create contract; defaults false like everywhere else.
+    # added upstream 2026-08-01ish (bolo-backend-django sync 2026-08-03). Set once by
+    # POST /tasks (top-level carryVoiceRecording); defaults false.
     carry_voice_recording = models.BooleanField(default=False)
 
     class Meta:

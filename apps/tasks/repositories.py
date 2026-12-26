@@ -30,7 +30,7 @@ class TaskRepository:
     def _annotated_queryset(tenant_id):
         return (
             Task.objects.filter(tenant_id=tenant_id)
-            .select_related("assigner", "assignee", "main_label")
+            .select_related("assigner", "assignee", "main_label", "assignee_label")
             .annotate(
                 subtask_count_annotated=Count("subtasks", distinct=True),
                 done_subtask_count_annotated=Count(

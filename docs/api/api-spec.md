@@ -229,7 +229,9 @@ Response 200:
       "assigneeId": "uuid",
       "assigneeName": "Prof. Asha Nair",
       "mainLabelId": "uuid",
-      "projectLabelName": "NAAC",
+      "mainLabelName": "NAAC",
+      "projectLabelName": "NAAC",             // same value; older name, kept for existing clients
+      "assigneeLabel": { "id": "uuid", "name": "Urgent" },  // private: null unless the caller is the assignee
       "subtaskCount": 3,
       "doneSubtaskCount": 1,
       "commentCount": 5,
@@ -299,7 +301,9 @@ Response 200:
     "assigneeId": "uuid",
     "assigneeName": "Prof. Asha Nair",
     "mainLabelId": "uuid",
-    "projectLabelName": "NAAC",
+    "mainLabelName": "NAAC",
+    "projectLabelName": "NAAC",               // same value; older name, kept for existing clients
+    "assigneeLabel": { "id": "uuid", "name": "Urgent" },  // private: null unless the caller is the assignee
     "myPersonalLabels": ["urgent", "admin"],
     "subtasks": [
       {
@@ -340,7 +344,8 @@ Response 200:
       "language": "hi-en",
       "durationSecs": 12,
       "confidenceScore": 0.87,
-      "hasAudio": true
+      "hasAudio": true,
+      "carryVoiceRecording": true
     },
     "createdAt": "2026-06-19T10:00:00Z",
     "updatedAt": "2026-06-20T11:00:00Z"
@@ -367,6 +372,8 @@ Request:
   "priority": "P1",                            // optional — default: P3
   "mainLabelId": "uuid",                    // optional — default: null
   "description": "Include sections A1–C4.",   // optional — default: ""
+  "evidenceRequired": false,                   // optional — default: false
+  "carryVoiceRecording": true,                 // optional — default: false; stored on the voice recording, ignored without one
 
   "voiceRecording": {                          // optional — only for voice-created tasks
     "rawTranscript": "Rohit ko NAAC report submit karna hai next month tak",
@@ -422,7 +429,8 @@ Request (any subset — all optional):
   "dueDate": "2026-07-15T17:00:00Z",
   "priority": "P2",
   "mainLabelId": "uuid",
-  "description": "Updated scope."
+  "description": "Updated scope.",
+  "evidenceRequired": true
 }
 // "title" is NOT patchable — returns 400 TITLE_IMMUTABLE if included
 // "status" is NOT patchable — use action endpoints (accept, done-a, done-d, cancel)
@@ -433,14 +441,29 @@ Response 200:
 { "data": { /* updated task fields */ }, "message": "Task updated" }
 ```
 
+**Omitted, `null` and empty values** (an omitted field never changes):
+
+| Field | `null` | `""` |
+|---|---|---|
+| `dueDate` | Clears the date | No change |
+| `priority` | No change (a task always has one) | No change |
+| `mainLabelId` | Clears the label | 400 |
+| `description` | 400 | Clears the text |
+| `assigneeId`, `evidenceRequired` | 400 | 400 |
+
 **Business rules enforced:**
 - Caller must be `assignerId` — 403 otherwise.
 - Task is `DONE_D` or `CANCELLED` → 409 TASK_TERMINAL, whatever the body contains. `DONE_A` can still be edited.
 - If `assigneeId` changed and subtasks exist → 409 REASSIGN_BLOCKED.
 - Sending the current `assigneeId` is not a reassignment: it is allowed with subtasks and keeps the assignee's private label. A real change clears that label. The assigner cannot set it here; an `assigneeLabelId` in the body is ignored.
-- If `dueDate` is set on a `DRAFT` → task becomes `OPEN`, and the assignee gets TASK_ASSIGNED instead of TASK_EDITED.
-- If `dueDate` removed → task reverts to `DRAFT` status (loses Open/active state).
-- Fires TASK_EDITED notification to assignee.
+- If `dueDate` is set on a `DRAFT` → task becomes `OPEN`.
+- If `dueDate` removed from an `OPEN` task → task reverts to `DRAFT`. Later statuses keep their status.
+- Each person gets at most one notification:
+  - Draft opened → TASK_ASSIGNED to the assignee (the new one, if changed in the same request).
+  - Edit that leaves a draft a draft → nothing; drafts are hidden from the assignee.
+  - Assignee changed → TASK_REASSIGNED to the old and the new assignee, instead of TASK_EDITED. If the same request turns the task into a draft, only the old one is told.
+  - Any other edit → TASK_EDITED (SUBTASK_EDITED for a subtask) to the assignee.
+  - Nothing to change in the body → nothing.
 
 **Errors:** 400 (TITLE_IMMUTABLE · VALIDATION_ERROR) · 401 · 403 · 404 · 409 (REASSIGN_BLOCKED · TASK_TERMINAL) · 500
 
@@ -566,8 +589,9 @@ Request:
   "title": "Compile criterion A1 data",         // required
   "assigneeId": "uuid",                          // required — cannot be parent task's assigner
   "dueDate": "2026-06-25T17:00:00Z",            // required — must be < parent.dueDate
-  "priority": "P2",                              // optional — default P3
-  "description": "..."                           // optional
+  "priority": "P2",                              // optional — omitted, null or "" means P3
+  "description": "...",                          // optional
+  "evidenceRequired": true                       // optional — default false; not inherited from the parent
 }
 
 Response 201:
@@ -588,7 +612,8 @@ Response 201:
 
 **Business rules enforced:**
 - If no `mainLabelId` is set on the subtask → server inherits parent task's `mainLabelId` silently.
-- Notification `SUBTASK_CREATED` fired to sub-assignee on creation.
+- `evidenceRequired` works as on a task: the sub-assignee cannot mark done without evidence on the subtask itself.
+- Notification `SUBTASK_CREATED` fired to the parent task's assigner on creation (see §11).
 
 **Errors:** 400 (SUBTASK_DUE_DATE_INVALID · ASSIGNMENT_LOOP · VALIDATION_ERROR) · 401 · 403 · 404 · 500
 
@@ -1373,7 +1398,7 @@ All types write an in-app `Notification` row; client polls on a configurable int
 | `TASK_ASSIGNED` | Draft→Open; fires to assignee | In-app |
 | `TASK_ACCEPTED` | Assignee accepts; fires to assigner | In-app |
 | `TASK_REASSIGNED` | Assigner changes assigneeId; fires to both old and new assignee | In-app |
-| `TASK_EDITED` | Assigner patches task; fires to assignee | In-app |
+| `TASK_EDITED` | Assigner patches task (not a draft, no assignee change); fires to assignee | In-app |
 | `TASK_COMMENTED` | Comment posted; fires to other party | In-app |
 | `TASK_DONE_A` | Assignee marks done-a; fires to assigner | In-app |
 | `TASK_DONE_D` | Assigner marks done-d; fires to assignee | In-app |

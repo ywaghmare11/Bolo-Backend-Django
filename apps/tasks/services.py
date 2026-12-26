@@ -34,7 +34,7 @@ class TaskService:
     @staticmethod
     def create_task(
         user, tenant_id, title, assignee_id, due_date, priority, main_label_id, description,
-        evidence_required=False, voice_recording=None,
+        evidence_required=False, voice_recording=None, carry_voice_recording=False,
     ):
         assignee = _validate_same_tenant_assignee(assignee_id, tenant_id)
         _validate_owned_label(main_label_id, user, tenant_id)
@@ -65,6 +65,7 @@ class TaskService:
                     language=voice_recording.get("language"),
                     duration_secs=voice_recording.get("duration_secs"),
                     confidence_score=voice_recording.get("confidence_score"),
+                    carry_voice_recording=carry_voice_recording,
                 )
 
         if status == TaskStatus.OPEN:
@@ -91,7 +92,8 @@ class TaskService:
                 "Task is in a terminal state and cannot be modified", code="TASK_TERMINAL",
             )
 
-        previous_assignee_id = task.assignee_id
+        previous_assignee = task.assignee
+        was_draft = task.status == TaskStatus.DRAFT
         update_fields = {}
 
         # The web app sends assigneeId on every edit, so only a different id is a
@@ -143,35 +145,55 @@ class TaskService:
                     else TaskStatus.OPEN
                 )
 
-        is_published = (
-            task.status == TaskStatus.DRAFT and update_fields.get("status") == TaskStatus.OPEN
-        )
         task = TaskRepository.update(task, **update_fields)
-
-        is_subtask = task.parent_task_id is not None
-        if is_published:
-            # The assignee hears about a draft for the first time here, as in create_task.
-            notification_type = NotificationType.TASK_ASSIGNED
-            message = f"{user.name} assigned you a task: {task.title}"
-        else:
-            notification_type = (
-                NotificationType.SUBTASK_EDITED if is_subtask else NotificationType.TASK_EDITED
-            )
-            message = f"{user.name} edited the {'subtask' if is_subtask else 'task'}: {task.title}"
-        dispatch_notification(
-            tenant_id=tenant_id,
-            recipient=task.assignee,
-            type_=notification_type,
-            entity_type="task",
-            entity_id=task.id,
-            message=message,
-            actor_name=user.name,
-            entity_title=task.title,
-        )
+        if update_fields:
+            TaskService._notify_update(user, task, previous_assignee, was_draft)
         caching.bust_task_counts(
-            tenant_id, task.assigner_id, task.assignee_id, previous_assignee_id,
+            tenant_id, task.assigner_id, task.assignee_id, previous_assignee.id,
         )
         return task
+
+    @staticmethod
+    def _notify_update(user, task, previous_assignee, was_draft):
+        """One event per person, the most specific one. The PRD hides drafts from
+        their assignee, so nobody is told about a task they cannot see."""
+        is_draft = task.status == TaskStatus.DRAFT
+        noun = "subtask" if task.parent_task_id else "task"
+        events = []
+        if was_draft:
+            if not is_draft:
+                events.append((
+                    task.assignee, NotificationType.TASK_ASSIGNED,
+                    f"{user.name} assigned you a task: {task.title}",
+                ))
+        elif task.assignee_id != previous_assignee.id:
+            events.append((
+                previous_assignee, NotificationType.TASK_REASSIGNED,
+                f"{user.name} reassigned your {noun} to someone else: {task.title}",
+            ))
+            if not is_draft:
+                events.append((
+                    task.assignee, NotificationType.TASK_REASSIGNED,
+                    f"{user.name} reassigned a {noun} to you: {task.title}",
+                ))
+        else:
+            events.append((
+                task.assignee,
+                NotificationType.SUBTASK_EDITED if task.parent_task_id else NotificationType.TASK_EDITED,
+                f"{user.name} edited the {noun}: {task.title}",
+            ))
+
+        for recipient, type_, message in events:
+            dispatch_notification(
+                tenant_id=task.tenant_id,
+                recipient=recipient,
+                type_=type_,
+                entity_type="task",
+                entity_id=task.id,
+                message=message,
+                actor_name=user.name,
+                entity_title=task.title,
+            )
 
     @staticmethod
     def set_assignee_label(user, tenant_id, task_id, assignee_label_id):
@@ -335,7 +357,7 @@ class TaskService:
     @staticmethod
     def create_subtask(
         user, tenant_id, parent_task_id, title, assignee_id, due_date, priority, description,
-        main_label_id=None,
+        main_label_id=None, evidence_required=False,
     ):
         parent = TaskRepository.get_by_id(parent_task_id, tenant_id)
         if parent.assignee_id != user.id:
@@ -372,6 +394,7 @@ class TaskService:
             due_date=due_date,
             description=description,
             main_label_id=effective_label_id,
+            evidence_required=evidence_required,
             parent_task=parent,
         )
 

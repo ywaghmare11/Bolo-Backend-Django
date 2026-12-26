@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from rest_framework.fields import SkipField, empty
 
 from apps.comments.serializers import serialize_comment
 from apps.common.datetimes import api_datetime
@@ -29,6 +30,19 @@ class TaskCreateSerializer(serializers.Serializer):
     voiceRecording = VoiceRecordingInputSerializer(
         source="voice_recording", required=False, allow_null=True, default=None,
     )
+    # Top level, not inside voiceRecording -- stored on that row, ignored without one.
+    carryVoiceRecording = serializers.BooleanField(
+        source="carry_voice_recording", required=False, default=False,
+    )
+
+
+class DueDateUpdateField(serializers.DateTimeField):
+    """null clears the date (and can move the task to DRAFT), so a blank form value
+    must not do the same by accident: "" counts as the field being omitted."""
+
+    def get_value(self, dictionary):
+        value = dictionary.get(self.field_name, empty)
+        return empty if value == "" else value
 
 
 class TaskUpdateSerializer(serializers.Serializer):
@@ -38,11 +52,19 @@ class TaskUpdateSerializer(serializers.Serializer):
     before this serializer ever runs."""
 
     assigneeId = serializers.UUIDField(source="assignee_id", required=False)
-    dueDate = serializers.DateTimeField(source="due_date", required=False, allow_null=True)
-    priority = serializers.ChoiceField(choices=Priority.choices, required=False)
+    dueDate = DueDateUpdateField(source="due_date", required=False, allow_null=True)
+    priority = serializers.ChoiceField(
+        choices=Priority.choices, required=False, allow_null=True, allow_blank=True,
+    )
     mainLabelId = serializers.UUIDField(source="main_label_id", required=False, allow_null=True)
     description = serializers.CharField(required=False, allow_blank=True)
     evidenceRequired = serializers.BooleanField(source="evidence_required", required=False)
+
+    def validate_priority(self, value):
+        # A task always has a priority, so there is nothing to clear: no change.
+        if not value:
+            raise SkipField()
+        return value
 
 
 class AssigneeLabelUpdateSerializer(serializers.Serializer):
@@ -67,9 +89,25 @@ class SubtaskCreateSerializer(serializers.Serializer):
     title = serializers.CharField(max_length=255)
     assigneeId = serializers.UUIDField(source="assignee_id")
     dueDate = serializers.DateTimeField(source="due_date")
-    priority = serializers.ChoiceField(choices=Priority.choices, required=False, default=Priority.P3)
+    priority = serializers.ChoiceField(
+        choices=Priority.choices, required=False, allow_null=True, allow_blank=True, default=Priority.P3,
+    )
     mainLabelId = serializers.UUIDField(source="main_label_id", required=False, allow_null=True, default=None)
     description = serializers.CharField(required=False, allow_blank=True, default="")
+    evidenceRequired = serializers.BooleanField(source="evidence_required", required=False, default=False)
+
+    def validate_priority(self, value):
+        return value or Priority.P3
+
+
+def _serialize_label(label) -> dict | None:
+    return {"id": str(label.id), "name": label.name} if label else None
+
+
+def _private_assignee_label(task, viewer_id) -> dict | None:
+    """null for everyone but the assignee, so the assigner cannot tell a hidden
+    label from no label."""
+    return _serialize_label(task.assignee_label) if task.assignee_id == viewer_id else None
 
 
 def serialize_task_created(task) -> dict:
@@ -89,11 +127,7 @@ def serialize_task_created(task) -> dict:
 
 def serialize_task_for_assignee(task) -> dict:
     """Adds the private assignee label -- only ever return this to the assignee."""
-    label = task.assignee_label
-    return {
-        **serialize_task_created(task),
-        "assigneeLabel": {"id": str(label.id), "name": label.name} if label else None,
-    }
+    return {**serialize_task_created(task), "assigneeLabel": _serialize_label(task.assignee_label)}
 
 
 def serialize_evidence(evidence) -> dict:
@@ -153,6 +187,8 @@ class VoiceAudioConfirmSerializer(serializers.Serializer):
 
 
 class TaskListItemSerializer(serializers.Serializer):
+    """Needs `viewer_id` in the context; without it assigneeLabel is always null."""
+
     def to_representation(self, instance):
         latest_comment = getattr(instance, "latest_comment_obj", None)
         return {
@@ -170,7 +206,10 @@ class TaskListItemSerializer(serializers.Serializer):
             "assigneeId": str(instance.assignee_id),
             "assigneeName": instance.assignee.name,
             "mainLabelId": str(instance.main_label_id) if instance.main_label_id else None,
+            "mainLabelName": instance.main_label.name if instance.main_label_id else None,
+            # Older name for mainLabelName, kept for existing clients.
             "projectLabelName": instance.main_label.name if instance.main_label_id else None,
+            "assigneeLabel": _private_assignee_label(instance, self.context.get("viewer_id")),
             "subtaskCount": instance.subtask_count_annotated,
             "doneSubtaskCount": instance.done_subtask_count_annotated,
             "commentCount": instance.comment_count_annotated,
@@ -181,6 +220,8 @@ class TaskListItemSerializer(serializers.Serializer):
 
 
 class TaskDetailSerializer(serializers.Serializer):
+    """Needs `viewer_id` in the context; without it assigneeLabel is always null."""
+
     def to_representation(self, instance):
         task = instance["task"]
         my_personal_labels = instance["my_personal_labels"]
@@ -201,7 +242,9 @@ class TaskDetailSerializer(serializers.Serializer):
             "assigneeId": str(task.assignee_id),
             "assigneeName": task.assignee.name,
             "mainLabelId": str(task.main_label_id) if task.main_label_id else None,
+            "mainLabelName": task.main_label.name if task.main_label_id else None,
             "projectLabelName": task.main_label.name if task.main_label_id else None,
+            "assigneeLabel": _private_assignee_label(task, self.context.get("viewer_id")),
             "myPersonalLabels": [label.name for label in my_personal_labels],
             "subtasks": [serialize_subtask_summary(s) for s in task.subtasks.select_related("assignee").all()],
             "comments": [serialize_comment(c) for c in task.comments.select_related("author").all()],

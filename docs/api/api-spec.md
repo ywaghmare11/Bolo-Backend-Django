@@ -435,11 +435,14 @@ Response 200:
 
 **Business rules enforced:**
 - Caller must be `assignerId` — 403 otherwise.
+- Task is `DONE_D` or `CANCELLED` → 409 TASK_TERMINAL, whatever the body contains. `DONE_A` can still be edited.
 - If `assigneeId` changed and subtasks exist → 409 REASSIGN_BLOCKED.
+- Sending the current `assigneeId` is not a reassignment: it is allowed with subtasks and keeps the assignee's private label. A real change clears that label. The assigner cannot set it here; an `assigneeLabelId` in the body is ignored.
+- If `dueDate` is set on a `DRAFT` → task becomes `OPEN`, and the assignee gets TASK_ASSIGNED instead of TASK_EDITED.
 - If `dueDate` removed → task reverts to `DRAFT` status (loses Open/active state).
 - Fires TASK_EDITED notification to assignee.
 
-**Errors:** 400 (TITLE_IMMUTABLE · VALIDATION_ERROR) · 401 · 403 · 404 · 409 (REASSIGN_BLOCKED) · 500
+**Errors:** 400 (TITLE_IMMUTABLE · VALIDATION_ERROR) · 401 · 403 · 404 · 409 (REASSIGN_BLOCKED · TASK_TERMINAL) · 500
 
 ---
 

@@ -86,11 +86,18 @@ class TaskService:
         task = TaskRepository.get_by_id(task_id, tenant_id)
         if task.assigner_id != user.id:
             raise ForbiddenError("You are not the assigner of this task")
+        if task.status in (TaskStatus.DONE_D, TaskStatus.CANCELLED):
+            raise ConflictError(
+                "Task is in a terminal state and cannot be modified", code="TASK_TERMINAL",
+            )
 
         previous_assignee_id = task.assignee_id
         update_fields = {}
 
-        if "assignee_id" in fields:
+        # The web app sends assigneeId on every edit, so only a different id is a
+        # reassignment. An unchanged one must not clear the private label or trip
+        # the subtask block.
+        if "assignee_id" in fields and fields["assignee_id"] != task.assignee_id:
             if task.subtasks.exists():
                 raise ConflictError(
                     "Cannot reassign -- this task has existing subtasks", code="REASSIGN_BLOCKED",
@@ -120,6 +127,9 @@ class TaskService:
 
             if new_due_date is None and task.status == TaskStatus.OPEN:
                 update_fields["status"] = TaskStatus.DRAFT
+            elif new_due_date is not None and task.status == TaskStatus.DRAFT:
+                # Title and assignee always exist, so the due date completes the draft.
+                update_fields["status"] = TaskStatus.OPEN
             elif (
                 new_due_date is not None
                 and task.status == TaskStatus.OVERDUE
@@ -133,16 +143,28 @@ class TaskService:
                     else TaskStatus.OPEN
                 )
 
+        is_published = (
+            task.status == TaskStatus.DRAFT and update_fields.get("status") == TaskStatus.OPEN
+        )
         task = TaskRepository.update(task, **update_fields)
 
         is_subtask = task.parent_task_id is not None
+        if is_published:
+            # The assignee hears about a draft for the first time here, as in create_task.
+            notification_type = NotificationType.TASK_ASSIGNED
+            message = f"{user.name} assigned you a task: {task.title}"
+        else:
+            notification_type = (
+                NotificationType.SUBTASK_EDITED if is_subtask else NotificationType.TASK_EDITED
+            )
+            message = f"{user.name} edited the {'subtask' if is_subtask else 'task'}: {task.title}"
         dispatch_notification(
             tenant_id=tenant_id,
             recipient=task.assignee,
-            type_=NotificationType.SUBTASK_EDITED if is_subtask else NotificationType.TASK_EDITED,
+            type_=notification_type,
             entity_type="task",
             entity_id=task.id,
-            message=f"{user.name} edited the {'subtask' if is_subtask else 'task'}: {task.title}",
+            message=message,
             actor_name=user.name,
             entity_title=task.title,
         )
